@@ -1,0 +1,8 @@
+config.py
+*.xlsx
+logs/
+diagnostico_*/
+*.bak_*.py
+__pycache__/
+.venv/
+venv/
