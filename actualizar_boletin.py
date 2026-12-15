@@ -1,7 +1,7 @@
 """
 actualizar_boletin.py
 
-Revisa automáticamente los 46 asuntos del boletín judicial en BuhoLegal
+Revisa automáticamente los asuntos del boletín judicial en BuhoLegal
 y actualiza el Excel de control SOLO cuando detecta un cambio en la
 fecha de publicación o en el último acuerdo.
 
@@ -18,7 +18,7 @@ Cómo funciona, en resumen:
      de Gmail con el resumen.
 
 Antes de usarlo:
-  - Instala las librerías:  pip install openpyxl playwright
+  - Instala las librerías:  pip install -r requirements.txt
   - Instala el navegador de Playwright:  playwright install chromium
   - Copia config_ejemplo.py como config.py y llena tus datos reales
     (NUNCA compartas ni subas config.py a ningún lado público).
@@ -32,6 +32,7 @@ import html
 from datetime import datetime
 
 import openpyxl
+import requests
 from openpyxl.styles import PatternFill
 from playwright.sync_api import sync_playwright, expect
 import smtplib
@@ -59,14 +60,14 @@ COL_LINK = 11       # K  -> LINKS
 COL_FILTRO = 12     # L  -> Filtro Toca (nueva, opcional — solo para asuntos con link compartido)
 
 FILA_INICIO = 2          # desde qué fila empezamos a buscar datos
-FILA_FIN = 200            # hasta dónde buscamos (de sobra para 46 asuntos)
+FILA_FIN = 200           # hasta dónde buscamos
 
 # Deja margen bajo el límite real de 30 consultas gratis por cuenta
 LIMITE_POR_CUENTA = 28
 
-# Ver el navegador mientras trabaja (útil la primera vez para revisar
-# que todo funcione bien). Cuando ya confíes en que funciona, cambia
-# esto a True para que corra en segundo plano sin abrir ventanas.
+# True: corre en segundo plano sin abrir ventanas.
+# False: muestra el navegador mientras trabaja (útil para revisar que
+# todo funcione bien o para diagnosticar un problema).
 MODO_SILENCIOSO = True
 
 RELLENO_CAMBIO = PatternFill(start_color="FFF59D", end_color="FFF59D", fill_type="solid")
