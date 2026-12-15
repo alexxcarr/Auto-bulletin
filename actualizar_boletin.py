@@ -2,53 +2,83 @@
 actualizar_boletin.py
 
 Revisa automáticamente los asuntos del boletín judicial en BuhoLegal
-y actualiza el Excel de control SOLO cuando detecta un cambio en la
+y actualiza la hoja de control SOLO cuando detecta un cambio en la
 fecha de publicación o en el último acuerdo.
 
+La hoja de control puede ser una hoja de Google Sheets (para correr en
+la nube con GitHub Actions) o el Excel local (ver hoja_control.py).
+
 Cómo funciona, en resumen:
-  1. Abre el Excel y busca todas las filas que tengan una URL en la
+  1. Abre la hoja y busca todas las filas que tengan una URL en la
      columna LINKS (columna K).
   2. Reparte esas filas entre tus 2 cuentas de BuhoLegal (para no
      pasarte del límite de 30 consultas gratis por cuenta al día).
   3. Con un navegador automático (Playwright) inicia sesión y visita
      cada URL, leyendo la fecha y el texto del último acuerdo.
-  4. Si algo cambió respecto a lo que ya había en el Excel, actualiza
+  4. Si algo cambió respecto a lo que ya había en la hoja, actualiza
      esas dos celdas, pinta la fila y la agrega a la lista de cambios.
-  5. Al final guarda el Excel y, si hubo cambios, te envía un correo
+  5. Al final guarda los cambios y, si hubo, te envía un correo
      de Gmail con el resumen.
 
-Antes de usarlo:
-  - Instala las librerías:  pip install -r requirements.txt
-  - Instala el navegador de Playwright:  playwright install chromium
-  - Copia config_ejemplo.py como config.py y llena tus datos reales
-    (NUNCA compartas ni subas config.py a ningún lado público).
+Configuración (contraseñas, cuentas, ID de la hoja):
+  - En tu compu: copia config_ejemplo.py como config.py y llena tus datos
+    (NUNCA lo subas a GitHub; está en .gitignore).
+  - En GitHub Actions: no hay config.py. Los datos llegan como variables de
+    entorno desde los "Secrets" cifrados del repositorio.
 """
 
 import os
 import sys
 import re
+import json
 import time
 import html
 from datetime import datetime
+from types import SimpleNamespace
 
-import openpyxl
 import requests
-from openpyxl.styles import PatternFill
 from playwright.sync_api import sync_playwright, expect
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
-import config  # tus credenciales y rutas (archivo local, no se comparte)
+from hoja_control import HojaExcel, HojaGoogle, credenciales_google
+
+
+def _cargar_config():
+    """Usa config.py si existe (tu compu). Si no, arma la configuración con
+    variables de entorno (GitHub Actions)."""
+    try:
+        import config as local
+        return local
+    except ModuleNotFoundError:
+        pass
+    e = os.environ
+    return SimpleNamespace(
+        CUENTAS_BUHOLEGAL=json.loads(e["BUHOLEGAL_CUENTAS"]),
+        GMAIL_REMITENTE=e["GMAIL_REMITENTE"],
+        GMAIL_APP_PASSWORD=e["GMAIL_APP_PASSWORD"],
+        GMAIL_DESTINATARIO=e["GMAIL_DESTINATARIO"],
+        FUENTE="sheets",
+        GOOGLE_SHEET_ID=e["GOOGLE_SHEET_ID"],
+        NOMBRE_HOJA=e.get("NOMBRE_HOJA") or "Hoja1",
+        WHATSAPP_TOKEN=e.get("WHATSAPP_TOKEN", ""),
+        WHATSAPP_PHONE_NUMBER_ID=e.get("WHATSAPP_PHONE_NUMBER_ID", ""),
+        WHATSAPP_DESTINATARIO=e.get("WHATSAPP_DESTINATARIO", ""),
+        WHATSAPP_PLANTILLA=e.get("WHATSAPP_PLANTILLA", ""),
+    )
+
+
+config = _cargar_config()
 
 
 # ------------------------------------------------------------------
-# CONFIGURACIÓN GENERAL — ajusta aquí si algo de tu Excel cambia
+# CONFIGURACIÓN GENERAL — ajusta aquí si algo de tu hoja cambia
 # ------------------------------------------------------------------
 
 URL_LOGIN = "https://www.buholegal.com/login/"
 
-# Columnas del Excel (A=1, B=2, C=3 ... según el orden de tu archivo)
+# Columnas de la hoja (A=1, B=2, C=3 ... según el orden de tu archivo)
 COL_JUZGADO = 1     # A
 COL_ACTOR = 2       # B
 COL_DEMANDADO = 3   # C
@@ -69,8 +99,6 @@ LIMITE_POR_CUENTA = 28
 # False: muestra el navegador mientras trabaja (útil para revisar que
 # todo funcione bien o para diagnosticar un problema).
 MODO_SILENCIOSO = True
-
-RELLENO_CAMBIO = PatternFill(start_color="FFF59D", end_color="FFF59D", fill_type="solid")
 
 
 # ------------------------------------------------------------------
@@ -261,11 +289,11 @@ def texto_a_fecha(fecha_texto):
     return datetime.strptime(fecha_texto, "%d/%m/%Y")
 
 
-def encontrar_filas_con_datos(ws):
+def encontrar_filas_con_datos(hoja):
     """Regresa la lista de números de fila que tienen una URL en la columna LINKS."""
     filas = []
     for fila in range(FILA_INICIO, FILA_FIN + 1):
-        link = ws.cell(row=fila, column=COL_LINK).value
+        link = hoja.valor(fila, COL_LINK)
         if link and str(link).strip().lower().startswith("http"):
             filas.append(fila)
     return filas
@@ -353,24 +381,24 @@ def enviar_correo_cambios(cambios):
         servidor.send_message(msg)
 
 
-def _registrar_fallo(ws, fila, error):
+def _registrar_fallo(hoja, fila, error):
     """Arma el registro de un asunto que no se pudo leer, para el aviso en
     consola (NO para el correo, que va al abogado principal)."""
     return {
         "fila": fila,
-        "numero_exp": ws.cell(row=fila, column=COL_NUM_EXP).value,
-        "juzgado": ws.cell(row=fila, column=COL_JUZGADO).value,
+        "numero_exp": hoja.valor(fila, COL_NUM_EXP),
+        "juzgado": hoja.valor(fila, COL_JUZGADO),
         "motivo": str(error).splitlines()[0],
     }
 
 
-def procesar_filas(page, ws, filas, cambios, fallos):
+def procesar_filas(page, hoja, filas, cambios, fallos):
     """Revisa una lista de filas con una página YA logueada. Registra los
     cambios en 'cambios' y los asuntos que no se pudieron leer en 'fallos'.
     El login y el manejo del navegador los hace main()."""
     for fila in filas:
-        url = ws.cell(row=fila, column=COL_LINK).value
-        palabra_clave = ws.cell(row=fila, column=COL_FILTRO).value
+        url = hoja.valor(fila, COL_LINK)
+        palabra_clave = hoja.valor(fila, COL_FILTRO)
 
         if palabra_clave and str(palabra_clave).strip():
             # Asunto con link compartido (varias "tocas" en la misma página).
@@ -379,7 +407,7 @@ def procesar_filas(page, ws, filas, cambios, fallos):
                 fecha_nueva = texto_a_fecha(fecha_texto)
             except Exception as e:
                 print(f"  Fila {fila}: no se pudo leer con filtro '{palabra_clave}' ({e})")
-                fallos.append(_registrar_fallo(ws, fila, e))
+                fallos.append(_registrar_fallo(hoja, fila, e))
                 continue
         else:
             try:
@@ -387,27 +415,26 @@ def procesar_filas(page, ws, filas, cambios, fallos):
                 fecha_nueva = texto_a_fecha(fecha_texto)
             except Exception as e:
                 print(f"  Fila {fila}: no se pudo leer la página ({e})")
-                fallos.append(_registrar_fallo(ws, fila, e))
+                fallos.append(_registrar_fallo(hoja, fila, e))
                 continue
 
-        fecha_actual = ws.cell(row=fila, column=COL_FECHA).value
-        acuerdo_actual = ws.cell(row=fila, column=COL_ACUERDO).value
+        fecha_actual = hoja.fecha(fila, COL_FECHA)
+        acuerdo_actual = hoja.valor(fila, COL_ACUERDO)
 
-        cambio_fecha = fecha_actual != fecha_nueva
-        cambio_acuerdo = (acuerdo_actual or "").strip() != acuerdo_nuevo.strip()
+        # Se comparan solo día/mes/año (la hoja puede guardar también la hora).
+        cambio_fecha = fecha_actual is None or fecha_actual.date() != fecha_nueva.date()
+        cambio_acuerdo = str(acuerdo_actual or "").strip() != acuerdo_nuevo.strip()
 
         if cambio_fecha or cambio_acuerdo:
-            ws.cell(row=fila, column=COL_FECHA).value = fecha_nueva
-            ws.cell(row=fila, column=COL_ACUERDO).value = acuerdo_nuevo
-            for col in range(1, COL_LINK + 1):
-                ws.cell(row=fila, column=col).fill = RELLENO_CAMBIO
+            hoja.registrar_cambio(fila, fecha_nueva, acuerdo_nuevo)
 
             cambios.append({
-                "numero_exp": ws.cell(row=fila, column=COL_NUM_EXP).value,
-                "juzgado": ws.cell(row=fila, column=COL_JUZGADO).value,
-                "actor": ws.cell(row=fila, column=COL_ACTOR).value,
-                "demandado": ws.cell(row=fila, column=COL_DEMANDADO).value,
-                "tipo_juicio": ws.cell(row=fila, column=COL_TIPO_JUICIO).value,
+                "fila": fila,
+                "numero_exp": hoja.valor(fila, COL_NUM_EXP),
+                "juzgado": hoja.valor(fila, COL_JUZGADO),
+                "actor": hoja.valor(fila, COL_ACTOR),
+                "demandado": hoja.valor(fila, COL_DEMANDADO),
+                "tipo_juicio": hoja.valor(fila, COL_TIPO_JUICIO),
                 "fecha": fecha_texto,
                 "acuerdo": acuerdo_nuevo,
             })
@@ -475,18 +502,40 @@ def _redistribuir(pendientes, trabajadores, no_revisadas):
         elegido["filas"].append(fila)
 
 
+def _ocultar_en_log_de_github(cuentas):
+    """En GitHub Actions, pide que los correos y contraseñas de BuhoLegal se
+    muestren como *** en el registro de la corrida."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for c in cuentas:
+            for dato in (c.get("email"), c.get("password")):
+                if dato:
+                    print(f"::add-mask::{dato}")
+
+
+def abrir_hoja():
+    """Abre Google Sheets o el Excel local, según config.FUENTE."""
+    if getattr(config, "FUENTE", "excel") == "sheets":
+        credenciales = credenciales_google(getattr(config, "GOOGLE_LLAVE_ARCHIVO", None))
+        return HojaGoogle(credenciales, config.GOOGLE_SHEET_ID, config.NOMBRE_HOJA,
+                          FILA_INICIO, FILA_FIN, COL_FECHA, COL_ACUERDO, COL_LINK,
+                          col_ultima=COL_LINK, col_max=COL_FILTRO)
+    return HojaExcel(config.RUTA_EXCEL, config.NOMBRE_HOJA, COL_FECHA, COL_ACUERDO,
+                     col_ultima=COL_LINK)
+
+
 def main():
+    cuentas = config.CUENTAS_BUHOLEGAL
+    _ocultar_en_log_de_github(cuentas)
+
     ruta_log = _configurar_log()
     if ruta_log:
         print(f"(Registro de esta corrida: {ruta_log})")
 
-    wb = openpyxl.load_workbook(config.RUTA_EXCEL)
-    ws = wb[config.NOMBRE_HOJA]
+    hoja = abrir_hoja()
 
-    filas = encontrar_filas_con_datos(ws)
-    print(f"Se encontraron {len(filas)} asuntos con URL en el Excel.")
+    filas = encontrar_filas_con_datos(hoja)
+    print(f"Se encontraron {len(filas)} asuntos con URL en la hoja.")
 
-    cuentas = config.CUENTAS_BUHOLEGAL
     if len(filas) > LIMITE_POR_CUENTA * len(cuentas):
         print(f"AVISO: tienes más asuntos que el límite seguro de {len(cuentas)} cuenta(s) combinadas.")
 
@@ -545,7 +594,7 @@ def main():
         # --- Fase 2: revisar las filas de cada cuenta activa ---
         for t in trabajadores:
             print(f"\nRevisando {len(t['filas'])} asuntos con la cuenta {t['email']}...")
-            procesar_filas(t["page"], ws, sorted(t["filas"]), cambios, fallos)
+            procesar_filas(t["page"], hoja, sorted(t["filas"]), cambios, fallos)
             try:
                 t["context"].close()
             except Exception:
@@ -553,8 +602,14 @@ def main():
 
         browser.close()
 
-    wb.save(config.RUTA_EXCEL)
-    print(f"\nExcel guardado. Total de cambios detectados: {len(cambios)}")
+    saltadas = hoja.guardar() or []
+    if saltadas:
+        # Alguien movió filas mientras corría: esos cambios NO se escribieron
+        # (para no ponerlos en el asunto equivocado) y tampoco van al correo.
+        print(f"\nAVISO: las filas {saltadas} cambiaron de lugar durante la corrida;"
+              " no se escribieron. Se revisarán en la próxima corrida.")
+        cambios = [c for c in cambios if c["fila"] not in saltadas]
+    print(f"\nHoja guardada. Total de cambios detectados: {len(cambios)}")
 
     if cambios:
         enviar_correo_cambios(cambios)
@@ -574,11 +629,11 @@ def main():
         if sitio_caido:
             print("LA PÁGINA DE BUHOLEGAL PARECE ESTAR CAÍDA O NO RESPONDE.")
             print("Ninguna cuenta pudo abrir el sitio, así que NO se revisó ningún")
-            print("asunto y el Excel quedó igual. Vuelve a correr el programa más")
+            print("asunto y la hoja quedó igual. Vuelve a correr el programa más")
             print("tarde, cuando el sitio se recupere.")
         elif ninguna_entro:
-            print("NINGUNA cuenta pudo iniciar sesión: NO se revisó ningún asunto y el")
-            print("Excel quedó igual. Esto suele pasar cuando BuhoLegal cambia la página")
+            print("NINGUNA cuenta pudo iniciar sesión: NO se revisó ningún asunto y la")
+            print("hoja quedó igual. Esto suele pasar cuando BuhoLegal cambia la página")
             print("de login. Revisa el HTML guardado en la carpeta diagnostico_login\\")
             print("y avisa a quien mantiene el script. Detalle por cuenta:")
             for f in fallos_login:
