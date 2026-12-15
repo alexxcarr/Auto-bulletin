@@ -20,11 +20,15 @@ Cómo funciona, en resumen:
   5. Al final guarda los cambios y, si hubo, te envía un correo
      de Gmail con el resumen.
 
-Configuración (contraseñas, cuentas, ID de la hoja):
-  - En tu compu: copia config_ejemplo.py como config.py y llena tus datos
-    (NUNCA lo subas a GitHub; está en .gitignore).
-  - En GitHub Actions: no hay config.py. Los datos llegan como variables de
-    entorno desde los "Secrets" cifrados del repositorio.
+Configuración (contraseñas, cuentas, ID de la hoja): NO hay ningún archivo
+con contraseñas. Todo llega como variables de entorno desde los "Secrets"
+cifrados del repositorio de GitHub (ver CONFIGURACION_NUBE.md).
+
+Registro público: si el repositorio es público, cualquiera puede leer el
+registro de cada corrida. Por eso, en GitHub Actions el script solo imprime
+números de fila y tipos de error, nunca expedientes, juzgados, tocas ni
+direcciones de BuhoLegal. El detalle completo de los problemas se manda por
+correo a AVISOS_TECNICOS_DESTINATARIO (si lo configuras).
 """
 
 import os
@@ -45,22 +49,44 @@ from email.mime.multipart import MIMEMultipart
 from hoja_control import HojaExcel, HojaGoogle, credenciales_google
 
 
+REGISTRO_PUBLICO = os.environ.get("GITHUB_ACTIONS") == "true"
+_DETALLE_TECNICO = []  # texto completo de los problemas, para el correo técnico
+
+
+def avisar(completo, publico=None):
+    """Imprime un aviso. 'completo' puede llevar datos de asuntos; 'publico'
+    es la versión sin datos sensibles que se usa en GitHub Actions. El texto
+    completo siempre se guarda para el correo técnico."""
+    _DETALLE_TECNICO.append(completo)
+    print(publico if (REGISTRO_PUBLICO and publico is not None) else completo)
+
+
+def _tipo(error):
+    """Solo el nombre del tipo de error (p. ej. TimeoutError), sin su texto,
+    que puede traer URLs o nombres de tocas."""
+    return type(error).__name__
+
+
 def _cargar_config():
-    """Usa config.py si existe (tu compu). Si no, arma la configuración con
-    variables de entorno (GitHub Actions)."""
-    try:
-        import config as local
-        return local
-    except ModuleNotFoundError:
-        pass
+    """Lee la configuración SOLO de variables de entorno (Secrets de GitHub).
+    No existe ningún archivo con contraseñas."""
     e = os.environ
+    faltan = [n for n in ("BUHOLEGAL_CUENTAS", "GMAIL_REMITENTE",
+                          "GMAIL_APP_PASSWORD", "GMAIL_DESTINATARIO") if not e.get(n)]
+    if not (e.get("GOOGLE_SHEET_ID") or e.get("RUTA_EXCEL")):
+        faltan.append("GOOGLE_SHEET_ID")
+    if faltan:
+        sys.exit("Faltan estas variables (Secrets de GitHub): " + ", ".join(faltan))
     return SimpleNamespace(
         CUENTAS_BUHOLEGAL=json.loads(e["BUHOLEGAL_CUENTAS"]),
         GMAIL_REMITENTE=e["GMAIL_REMITENTE"],
         GMAIL_APP_PASSWORD=e["GMAIL_APP_PASSWORD"],
         GMAIL_DESTINATARIO=e["GMAIL_DESTINATARIO"],
-        FUENTE="sheets",
-        GOOGLE_SHEET_ID=e["GOOGLE_SHEET_ID"],
+        AVISOS_TECNICOS_DESTINATARIO=e.get("AVISOS_TECNICOS_DESTINATARIO", ""),
+        # Google Sheets si hay ID; si no, un Excel local en RUTA_EXCEL.
+        FUENTE="sheets" if e.get("GOOGLE_SHEET_ID") else "excel",
+        GOOGLE_SHEET_ID=e.get("GOOGLE_SHEET_ID"),
+        RUTA_EXCEL=e.get("RUTA_EXCEL"),
         NOMBRE_HOJA=e.get("NOMBRE_HOJA") or "Hoja1",
         WHATSAPP_TOKEN=e.get("WHATSAPP_TOKEN", ""),
         WHATSAPP_PHONE_NUMBER_ID=e.get("WHATSAPP_PHONE_NUMBER_ID", ""),
@@ -69,7 +95,7 @@ def _cargar_config():
     )
 
 
-config = _cargar_config()
+config = None  # se llena al inicio de main()
 
 
 # ------------------------------------------------------------------
@@ -406,7 +432,8 @@ def procesar_filas(page, hoja, filas, cambios, fallos):
                 fecha_texto, acuerdo_nuevo = extraer_datos_asunto_filtrado(page, url, str(palabra_clave).strip())
                 fecha_nueva = texto_a_fecha(fecha_texto)
             except Exception as e:
-                print(f"  Fila {fila}: no se pudo leer con filtro '{palabra_clave}' ({e})")
+                avisar(f"  Fila {fila}: no se pudo leer con filtro '{palabra_clave}' ({e})",
+                       f"  Fila {fila}: no se pudo leer ({_tipo(e)})")
                 fallos.append(_registrar_fallo(hoja, fila, e))
                 continue
         else:
@@ -414,7 +441,8 @@ def procesar_filas(page, hoja, filas, cambios, fallos):
                 fecha_texto, acuerdo_nuevo = extraer_datos_asunto(page, url)
                 fecha_nueva = texto_a_fecha(fecha_texto)
             except Exception as e:
-                print(f"  Fila {fila}: no se pudo leer la página ({e})")
+                avisar(f"  Fila {fila}: no se pudo leer la página ({e})",
+                       f"  Fila {fila}: no se pudo leer ({_tipo(e)})")
                 fallos.append(_registrar_fallo(hoja, fila, e))
                 continue
 
@@ -504,8 +532,9 @@ def _redistribuir(pendientes, trabajadores, no_revisadas):
 
 def _ocultar_en_log_de_github(cuentas):
     """En GitHub Actions, pide que los correos y contraseñas de BuhoLegal se
-    muestren como *** en el registro de la corrida."""
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    muestren como *** en el registro de la corrida (segunda capa de
+    protección, además de no imprimirlos)."""
+    if REGISTRO_PUBLICO:
         for c in cuentas:
             for dato in (c.get("email"), c.get("password")):
                 if dato:
@@ -523,7 +552,22 @@ def abrir_hoja():
                      col_ultima=COL_LINK)
 
 
+def enviar_correo_tecnico(lineas):
+    """Manda el detalle completo de los problemas (con expedientes y motivos)
+    al administrador, por correo privado en vez del registro público."""
+    msg = MIMEText("\n".join(lineas), "plain", "utf-8")
+    msg["From"] = config.GMAIL_REMITENTE
+    msg["To"] = config.AVISOS_TECNICOS_DESTINATARIO
+    msg["Subject"] = f"Boletín: problemas en la corrida del {datetime.now().strftime('%d/%m/%Y')}"
+    with smtplib.SMTP("smtp.gmail.com", 587) as servidor:
+        servidor.starttls()
+        servidor.login(config.GMAIL_REMITENTE, config.GMAIL_APP_PASSWORD)
+        servidor.send_message(msg)
+
+
 def main():
+    global config
+    config = _cargar_config()
     cuentas = config.CUENTAS_BUHOLEGAL
     _ocultar_en_log_de_github(cuentas)
 
@@ -553,18 +597,20 @@ def main():
         trabajadores = []   # cuentas que SÍ entraron, con su página y sus filas
         pendientes = []     # filas de cuentas que NO entraron (para redistribuir)
 
-        for cuenta, filas_cuenta in zip(cuentas, grupos):
+        for n, (cuenta, filas_cuenta) in enumerate(zip(cuentas, grupos), start=1):
             if not filas_cuenta:
                 continue
             email = cuenta["email"]
+            etiqueta = f"cuenta {n}"  # nombre sin datos personales para el registro
             context = browser.new_context(viewport={"width": 1366, "height": 768})
             page = context.new_page()
             try:
                 iniciar_sesion(page, email, cuenta["password"])
             except Exception as e:
-                print(f"No se pudo iniciar sesión con {email}. Detalle del error:\n{e}")
-                diag = _guardar_diagnostico(page, email, carpeta="diagnostico_login", prefijo="login")
-                if diag:
+                avisar(f"No se pudo iniciar sesión con {email}. Detalle del error:\n{e}",
+                       f"No se pudo iniciar sesión con la {etiqueta} ({_tipo(e)}).")
+                diag = _guardar_diagnostico(page, etiqueta, carpeta="diagnostico_login", prefijo="login")
+                if diag and not REGISTRO_PUBLICO:
                     print(f"      (HTML del login guardado en {diag})")
                 try:
                     context.close()
@@ -573,13 +619,15 @@ def main():
                 texto = str(e).lower()
                 fallos_login.append({
                     "email": email,
+                    "etiqueta": etiqueta,
+                    "tipo": _tipo(e),
                     "num_asuntos": len(filas_cuenta),
                     "motivo": str(e).splitlines()[0],
                     "sitio_no_respondio": ("goto" in texto) or ("navigating to" in texto),
                 })
                 pendientes.extend(filas_cuenta)
                 continue
-            trabajadores.append({"email": email, "context": context,
+            trabajadores.append({"email": email, "etiqueta": etiqueta, "context": context,
                                  "page": page, "filas": list(filas_cuenta)})
 
         # --- Redistribuir las filas de las cuentas que no entraron ---
@@ -593,7 +641,7 @@ def main():
 
         # --- Fase 2: revisar las filas de cada cuenta activa ---
         for t in trabajadores:
-            print(f"\nRevisando {len(t['filas'])} asuntos con la cuenta {t['email']}...")
+            print(f"\nRevisando {len(t['filas'])} asuntos con la {t['etiqueta']}...")
             procesar_filas(t["page"], hoja, sorted(t["filas"]), cambios, fallos)
             try:
                 t["context"].close()
@@ -637,12 +685,14 @@ def main():
             print("de login. Revisa el HTML guardado en la carpeta diagnostico_login\\")
             print("y avisa a quien mantiene el script. Detalle por cuenta:")
             for f in fallos_login:
-                print(f"  - {f['email']}: {f['motivo']}")
+                avisar(f"  - {f['email']}: {f['motivo']}",
+                       f"  - {f['etiqueta']}: {f['tipo']}")
         else:
             print("AVISO: algunas cuentas no pudieron iniciar sesión:")
             for f in fallos_login:
-                print(f"  - {f['email']}: no entró ({f['num_asuntos']} asunto(s) suyos).")
-                print(f"      Motivo: {f['motivo']}")
+                avisar(f"  - {f['email']}: no entró ({f['num_asuntos']} asunto(s) suyos)."
+                       f"\n      Motivo: {f['motivo']}",
+                       f"  - {f['etiqueta']}: no entró ({f['num_asuntos']} asunto(s) suyos). {f['tipo']}")
             print("  -> Sus asuntos se redistribuyeron a las cuentas que sí entraron.")
         print("!" * 64)
 
@@ -661,13 +711,20 @@ def main():
         print(f"ATENCIÓN: {len(fallos)} asunto(s) NO se pudieron revisar hoy.")
         print("Revísalos a mano en BuhoLegal:")
         for f in fallos:
-            print(f"  - Exp {f['numero_exp']}  (fila {f['fila']}) - {f['juzgado']}")
-            print(f"      Motivo: {f['motivo']}")
+            avisar(f"  - Exp {f['numero_exp']}  (fila {f['fila']}) - {f['juzgado']}"
+                   f"\n      Motivo: {f['motivo']}",
+                   f"  - Fila {f['fila']}")
         print("=" * 64)
 
     # 4) Éxito real: solo si no hubo NINGÚN problema.
     if not fallos and not fallos_login and not no_revisadas_capacidad:
         print("Sin fallos: todos los asuntos se revisaron correctamente.")
+    elif config.AVISOS_TECNICOS_DESTINATARIO:
+        try:
+            enviar_correo_tecnico(_DETALLE_TECNICO)
+            print("\nEl detalle completo de los problemas se envió por correo al administrador.")
+        except Exception as e:
+            print(f"\nNo se pudo enviar el correo técnico ({_tipo(e)}).")
 
 
 if __name__ == "__main__":

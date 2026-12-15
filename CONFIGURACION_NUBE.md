@@ -2,124 +2,176 @@
 
 Resultado final: todos los días a las 10:00 am (hora del centro de México) GitHub corre el script en sus servidores, actualiza la hoja de Google Sheets y manda el correo. Tu computadora puede estar apagada.
 
-## Cómo quedan protegidos los datos
+## Qué cuenta hace qué
 
-| Qué | Dónde vive | Quién lo puede ver |
+| Cuenta | Para qué se usa | Qué NO debe tener |
 |---|---|---|
-| Hoja con expedientes, nombres y acuerdos | Google Sheets, con acceso **restringido** | Las personas que tú agregues y el bot, que solo ve **esta hoja** |
-| Contraseñas de BuhoLegal y Gmail | *Secrets* de GitHub (cifrados) | Nadie los puede leer de vuelta, ni tú. Solo el workflow los recibe al correr, y en el registro aparecen como `***` |
-| Acceso del bot a Google | No hay llave ni archivo de contraseña | Google le da acceso solo a corridas de **este repositorio**, desde la rama `main`, y ese acceso caduca en 1 hora |
+| **Cuenta principal** (la tuya con la que trabajas los asuntos; si el despacho tiene cuenta propia de Google, esa) | Es dueña de la hoja de Google Sheets y del proyecto de Google Cloud | — |
+| **Cuenta extra** (la que creaste) | Solo **envía** los correos, con una contraseña de aplicación | Acceso a la hoja. Así, si esa contraseña se filtrara, solo expondría un buzón vacío, no los expedientes |
+| **Bot** (`boletin-bot@...`), se crea en el paso 2 | Lee y escribe la hoja | Acceso a cualquier otro archivo de tu Drive |
 
-Decisiones que tomamos y por qué:
+## Cómo quedan protegidos los datos (también con el repo público)
 
-- **No se descarga ninguna llave JSON de Google.** Usamos *Workload Identity Federation*: GitHub demuestra ante Google que la corrida viene de tu repo y Google le presta acceso temporal. Si alguien copiara el repo, no obtendría acceso a nada.
-- **El bot no tiene acceso a tu Drive.** Es una "cuenta de servicio" (un usuario robot de Google) sin permisos propios. Solo puede abrir lo que compartas con él, y vas a compartirle una sola hoja.
-- **El diagnóstico se borra solo.** El HTML de diagnóstico, que puede contener datos de asuntos, se guarda únicamente si algo falla, y GitHub lo borra a los 3 días.
+| Qué | Dónde vive | ¿Visible si el repo es público? |
+|---|---|---|
+| Código del script | GitHub | Sí. No contiene ningún dato privado |
+| Contraseñas de BuhoLegal y Gmail | *Secrets* de GitHub (cifrados) | No. Nadie los puede leer de vuelta, ni tú. Los forks y los *pull requests* de otras personas no los reciben |
+| Hoja con expedientes, nombres y acuerdos | Google Sheets, con acceso restringido | No. Solo las personas que agregues y el bot |
+| Acceso del bot a Google | No existe llave ni archivo | No. Google solo acepta corridas de **este** repositorio (por su número de ID), desde la rama `main`. Un fork tiene otro ID y no obtiene acceso |
+| Registro de cada corrida | GitHub Actions | **Sí, es público.** Por eso el script solo imprime números de fila y tipos de error. Nunca imprime expedientes, juzgados, tocas, correos ni URLs |
+| Detalle de los problemas (qué expediente falló y por qué) | Correo a `AVISOS_TECNICOS_DESTINATARIO` | No, llega a tu correo |
+| HTML de diagnóstico | No se guarda: el servidor de GitHub se borra al terminar | — |
 
-## Paso 1. Pasar el Excel a Google Sheets
+Dos cosas que solo pasan con un repo **público**:
 
-1. En [drive.google.com](https://drive.google.com): **Nuevo → Subir archivo** y elige `Control_Asuntos.xlsx`.
-2. Ábrelo y ve a **Archivo → Guardar como Hojas de cálculo de Google**. Desde ahora trabajas en esa copia.
-3. En **Archivo → Configuración**, pon la **Configuración regional** en "México" y la **Zona horaria** en "(GMT-06:00) Ciudad de México".
-4. Revisa la columna F: selecciónala y aplica **Formato → Número → Fecha**. Si algún valor queda alineado a la izquierda, es texto y no fecha: vuelve a escribirlo.
-5. Anota el nombre de la pestaña de abajo (por ejemplo `Hoja1`).
-6. Copia el **ID** de la hoja. Es la parte de la URL entre `/d/` y `/edit`:
-   `https://docs.google.com/spreadsheets/d/`**`ESTE_ES_EL_ID`**`/edit`
-7. Borra el `.xlsx` que subiste a Drive y vacía la papelera, para que no queden dos copias.
-8. Revisa el acceso: botón **Compartir → Acceso general: Restringido**. En el engrane ⚙ de esa ventana, desmarca "Los editores pueden cambiar permisos y compartir".
+- **Pausa de la programación por inactividad.** Si en 60 días nadie hace un cambio en el repo, GitHub pausa la programación diaria. Te avisa por correo antes; para reactivarla, entra a **Actions → Boletín diario → Enable workflow**.
+- **El ID del repo.** Google identifica al repo por su número de ID, que no cambia si solo cambias la visibilidad de privado a público. Si en vez de eso creas un repo nuevo, cambia el `REPO_ID` en el paso 2.
 
-## Paso 2. Crear el bot en Google Cloud (una sola vez, ~10 min)
+## Paso 1. Pasar el Excel a Google Sheets (en tu cuenta principal)
 
-1. Entra a [console.cloud.google.com](https://console.cloud.google.com) con tu cuenta de Google y crea un proyecto (por ejemplo `boletin-judicial`). Es gratis: este uso no genera cobros.
-2. Arriba a la derecha abre **Cloud Shell** (el ícono `>_`). Es una terminal en tu navegador.
-3. Pega este bloque completo y presiona Enter:
+1. Entra a [drive.google.com](https://drive.google.com) con tu **cuenta principal**. Revisa arriba a la derecha que sea esa y no la extra.
+2. Clic en **+ Nuevo → Subir archivo** y elige tu `Control_Asuntos.xlsx`.
+3. Cuando termine de subir, dale doble clic. Se abre una vista previa con el letrero `.XLSX` junto al nombre.
+4. Menú **Archivo → Guardar como Hojas de cálculo de Google**. Se abre una pestaña nueva con la versión de Google, sin el letrero `.XLSX`. **Desde ahora trabajas solo en esta.**
+5. En esa versión nueva, menú **Archivo → Configuración**:
+   - **Configuración regional:** México.
+   - **Zona horaria:** (GMT-06:00) Ciudad de México.
+   - Clic en **Guardar configuración**.
+6. Revisa las fechas de la columna F:
+   - Clic en la letra **F** (selecciona la columna completa).
+   - Menú **Formato → Número → Fecha**.
+   - Mira las fechas: una fecha real se alinea a la **derecha**. Si alguna queda a la izquierda es texto, y el script pensaría que cambió todos los días. Vuelve a escribirla a mano (por ejemplo `14/12/2026`).
+7. Mira el nombre de la pestaña abajo a la izquierda (por ejemplo `Hoja1`). Anótalo **exacto**, con mayúsculas y espacios.
+8. Copia el **ID** de la hoja. Está en la barra de direcciones, entre `/d/` y `/edit`:
+   `https://docs.google.com/spreadsheets/d/`**`1AbC...xYz`**`/edit`
+   Guárdalo; lo pegas en el paso 5.
+9. Regresa a Drive y borra el archivo `.xlsx` que subiste (el que tiene el ícono verde de Excel). Clic derecho → **Mover a la papelera**. Luego ve a **Papelera → Vaciar papelera**. Así no quedan dos copias.
+10. Revisa quién tiene acceso: en la hoja, botón **Compartir** (arriba a la derecha).
+    - **Acceso general** debe decir **Restringido**. **No** uses "Cualquier persona que tenga el vínculo": cualquiera que reciba o encuentre el enlace vería los expedientes, sin dejar rastro de quién fue.
+    - Agrega por correo, una por una, a las personas que deben verla (por ejemplo el abogado).
+    - Clic en el engrane ⚙ de esa ventana y desmarca **"Los editores pueden cambiar permisos y compartir"**. Así nadie más puede reenviar el acceso.
+
+## Paso 2. Crear el bot en Google Cloud (en tu cuenta principal, ~10 min)
+
+### 2.1 Crear el proyecto
+
+1. Entra a [console.cloud.google.com](https://console.cloud.google.com) con tu **cuenta principal**. Si es la primera vez, acepta los términos. **No** necesitas poner tarjeta: nada de lo que vamos a crear tiene costo.
+2. Arriba a la izquierda, junto al logo de Google Cloud, hay un selector de proyecto. Clic ahí → **Proyecto nuevo**.
+3. **Nombre del proyecto:** `boletin-judicial`. Deja "Ubicación" como está. Clic en **Crear**.
+4. Espera unos segundos a que aparezca la notificación y vuelve a abrir el selector de proyecto. Elige `boletin-judicial`.
+5. En la página de inicio del proyecto, busca la tarjeta **Información del proyecto** y copia el **ID del proyecto**. Puede ser distinto del nombre, por ejemplo `boletin-judicial-448812`.
+
+### 2.2 Abrir Cloud Shell
+
+1. Arriba a la derecha, clic en el ícono **`>_`** ("Activar Cloud Shell").
+2. Abajo se abre una terminal. La primera vez pide **Continuar** y luego **Autorizar**: acéptalo. Es tu propia cuenta autorizando a esa terminal.
+3. Espera a que aparezca una línea que termina en `$`.
+
+### 2.3 Pegar los comandos
+
+1. Copia **todo** el bloque de abajo en un editor de texto (Notas, Bloc de notas).
+2. En la primera línea, cambia `PEGA_AQUI_EL_ID_DEL_PROYECTO` por el ID que copiaste en 2.1.5. Deja las comillas.
+3. Pega el bloque completo en Cloud Shell (clic derecho → Pegar, o Ctrl+V / Cmd+V) y presiona **Enter**.
 
 ```bash
-PROJECT_ID=$(gcloud config get-value project)
-PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
-REPO_ID=1459733292   # ID fijo del repo alexxcarr/Auto-bulletin (no cambia aunque lo renombres)
+PROJECT_ID="PEGA_AQUI_EL_ID_DEL_PROYECTO"
+REPO_ID=1459733292   # número fijo del repo alexxcarr/Auto-bulletin
 
+gcloud config set project "$PROJECT_ID"
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+
+# 1) Encender las APIs necesarias (Sheets y las de identidad)
 gcloud services enable sheets.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 
+# 2) Crear el bot (cuenta de servicio). No tiene ningún permiso propio.
 gcloud iam service-accounts create boletin-bot --display-name="Bot boletín judicial"
 
+# 3) Decirle a Google que confíe en GitHub Actions...
 gcloud iam workload-identity-pools create github \
   --location=global --display-name="GitHub Actions"
 
+# 4) ...pero SOLO en este repo y SOLO desde la rama main
 gcloud iam workload-identity-pools providers create-oidc auto-bulletin \
   --location=global --workload-identity-pool=github --display-name="Auto-bulletin" \
   --issuer-uri="https://token.actions.githubusercontent.com" \
   --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id" \
   --attribute-condition="assertion.repository_id=='${REPO_ID}' && assertion.ref=='refs/heads/main'"
 
+# 5) Permitir que las corridas de ese repo actúen como el bot
 gcloud iam service-accounts add-iam-policy-binding \
   "boletin-bot@${PROJECT_ID}.iam.gserviceaccount.com" \
   --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository_id/${REPO_ID}"
 
 echo
+echo "=============== COPIA ESTAS DOS LÍNEAS ==============="
 echo "GCP_WORKLOAD_IDENTITY_PROVIDER = projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/providers/auto-bulletin"
 echo "GCP_SERVICE_ACCOUNT            = boletin-bot@${PROJECT_ID}.iam.gserviceaccount.com"
 ```
 
-4. Copia las dos líneas que imprime al final. Las usas en los pasos 3 y 5.
+### 2.4 Revisar que salió bien
+
+- Verás varias líneas como `Operation ... finished successfully` o `Created ...`.
+- Al final aparecen las dos líneas bajo `COPIA ESTAS DOS LÍNEAS`. Cópialas en tus notas: las usas en los pasos 3 y 5.
+- Si aparece **`already exists`**, es porque ese paso ya se había hecho (por ejemplo, si pegaste el bloque dos veces). No pasa nada.
+- Si aparece **`PERMISSION_DENIED`** o **`billing`**, revisa que el ID del proyecto de la primera línea sea correcto y que estés con tu cuenta principal.
 
 ## Paso 3. Compartir la hoja con el bot
 
-En la hoja: **Compartir**, pega el correo `boletin-bot@...iam.gserviceaccount.com`, elige **Editor**, desmarca "Notificar" y comparte.
+En la hoja: **Compartir** y pega el correo `boletin-bot@...iam.gserviceaccount.com` (la segunda línea del paso 2). Elige **Editor**, desmarca **Notificar a las personas** y da clic en **Compartir**.
 
-## Paso 4. Contraseña de Gmail para enviar el correo
+## Paso 4. Contraseña de aplicación en la cuenta extra
 
-El script envía con una **contraseña de aplicación** de Google (requiere tener verificación en 2 pasos). Recomendación: usa una cuenta de Gmail **dedicada** solo para enviar estos avisos, no tu correo principal. Una contraseña de aplicación da acceso completo al buzón de esa cuenta; si fuera una cuenta separada y vacía, una filtración no expondría tu correo real.
-
-Se crea en [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+1. Entra con la **cuenta extra** a [myaccount.google.com/security](https://myaccount.google.com/security) y activa la **Verificación en 2 pasos**.
+2. Ve a [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), escribe un nombre (por ejemplo `Boletin`) y da clic en **Crear**.
+3. Copia las 16 letras que aparecen. Google no las vuelve a mostrar.
 
 ## Paso 5. Guardar los secretos en GitHub
 
-En GitHub, en tu repo: **Settings → Secrets and variables → Actions**.
+En tu repo: **Settings → Secrets and variables → Actions**.
 
 Pestaña **Secrets → New repository secret**, uno por uno:
 
 | Nombre | Valor |
 |---|---|
 | `BUHOLEGAL_CUENTAS` | `[{"email": "cuenta1@...", "password": "..."}, {"email": "cuenta2@...", "password": "..."}]` (con comillas dobles, tal cual) |
-| `GMAIL_REMITENTE` | el Gmail que envía |
-| `GMAIL_APP_PASSWORD` | la contraseña de aplicación del paso 4 |
-| `GMAIL_DESTINATARIO` | quien recibe el aviso. **Para la primera corrida pon tu propio correo** |
-| `GOOGLE_SHEET_ID` | el ID del paso 1.6 |
+| `GMAIL_REMITENTE` | el correo de la cuenta extra |
+| `GMAIL_APP_PASSWORD` | las 16 letras del paso 4 |
+| `GMAIL_DESTINATARIO` | quien recibe el aviso de cambios. **Para la primera corrida pon tu propio correo** |
+| `AVISOS_TECNICOS_DESTINATARIO` | tu correo: aquí llega el detalle cuando algo falla |
+| `GOOGLE_SHEET_ID` | el ID del paso 1.8 |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | la primera línea del paso 2 |
 | `GCP_SERVICE_ACCOUNT` | la segunda línea del paso 2 |
 
-Pestaña **Variables → New repository variable**: `NOMBRE_HOJA` = el nombre de la pestaña (paso 1.5). Si es `Hoja1`, puedes omitirla.
+Pestaña **Variables → New repository variable**: `NOMBRE_HOJA` = el nombre de la pestaña del paso 1.7. Si se llama `Hoja1`, puedes omitirla.
 
-Además:
-- Activa la verificación en 2 pasos en tu cuenta de GitHub. Quien entre a tu GitHub con permiso de escritura en el repo podría modificar el workflow para sacar los secretos.
-- No agregues colaboradores con permiso de escritura a este repo.
+Después:
+
+- **Borra cualquier `config.py` de tu computadora.** El script ya no lo usa, y así no queda ningún archivo con tus contraseñas.
+- Activa la verificación en 2 pasos en tu cuenta de GitHub.
+- No agregues colaboradores con permiso de escritura. Quien pueda modificar el workflow podría hacer que imprima los secretos.
 
 ## Paso 6. Llevar los cambios a `main`
 
-GitHub solo corre las programaciones que están en la rama principal, y Google (paso 2) solo acepta corridas desde `main`. Une la rama `claude/adoring-allen-k61z68` a `main`: abre un *Pull Request* y dale **Merge**.
+GitHub solo corre las programaciones que están en la rama principal, y Google (paso 2) solo acepta corridas desde `main`. Une la rama `claude/adoring-allen-k61z68` a `main` con un *Pull Request* y **Merge**.
 
 ## Paso 7. Primera corrida (a mano)
 
 1. En el repo: pestaña **Actions → Boletín diario → Run workflow → Run workflow**.
-2. Abre la corrida y luego el paso **Revisar boletín**. Debes ver `Se encontraron N asuntos con URL en la hoja` y una línea por asunto.
+2. Abre la corrida y luego el paso **Revisar boletín**. Debes ver `Se encontraron N asuntos con URL en la hoja` y una línea por fila.
 3. Revisa la hoja: las filas que cambiaron quedan en amarillo, con fecha y acuerdo nuevos.
-4. Revisa que te haya llegado el correo.
+4. Revisa tu correo. La primera vez puede llegar a spam: márcalo como "No es spam".
 5. Si todo está bien, cambia el secret `GMAIL_DESTINATARIO` al correo del abogado.
 
-Desde ese momento corre solo todos los días a las 10:00 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te manda un correo.
+Desde ese momento corre solo todos los días a las 10:00 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te avisa por correo.
 
 ## Si algo falla
 
 | Lo que ves | Causa probable |
 |---|---|
+| `Faltan estas variables...` | Falta ese secret, o tiene otro nombre (revisa mayúsculas) |
 | Falla en "Acceso a Google Sheets" | Revisa los dos secrets `GCP_*`, y que corriste el workflow desde `main` |
 | `PERMISSION_DENIED` / `403` al abrir la hoja | No compartiste la hoja con el bot (paso 3) |
 | `WorksheetNotFound` | `NOMBRE_HOJA` no coincide con el nombre de la pestaña |
-| Ninguna cuenta pudo iniciar sesión | BuhoLegal podría estar bloqueando servidores en la nube. Descarga el artefacto `diagnostico` de la corrida para ver qué página mostró |
-| Todos los asuntos salen como "CAMBIO" cada día | Alguna fecha de la columna F es texto, no fecha (paso 1.4) |
-
-## Correr en tu computadora
-
-Sigue funcionando igual: `config.py` con `FUENTE = "excel"` usa el Excel local. Con `FUENTE = "sheets"` usa la misma hoja de Google (ver comentarios en `config_ejemplo.py`).
+| Ninguna cuenta pudo iniciar sesión | BuhoLegal podría estar bloqueando servidores en la nube. El detalle llega a `AVISOS_TECNICOS_DESTINATARIO` |
+| Todas las filas salen como "CAMBIO" cada día | Alguna fecha de la columna F es texto, no fecha (paso 1.6) |

@@ -20,14 +20,9 @@ Every morning, someone had to open each case page one by one to check whether a 
 ## Runs in the cloud
 A GitHub Actions workflow (`.github/workflows/boletin.yml`) runs it daily at 10:00 (Mexico City). Credentials live in encrypted GitHub Secrets; Google access uses Workload Identity Federation (no downloaded keys). Step-by-step guide (Spanish): [CONFIGURACION_NUBE.md](CONFIGURACION_NUBE.md).
 
-## Local setup
-```bash
-pip install -r requirements.txt
-playwright install chromium
-cp config_ejemplo.py config.py   # then fill in your own data
-python actualizar_boletin.py
-```
-
-`config.py`, spreadsheets, logs and diagnostics are excluded via `.gitignore`.
+## Privacy by design
+- No credentials file exists: everything comes from encrypted GitHub Secrets.
+- Run logs are public in a public repo, so in GitHub Actions the script prints only row numbers and error types (no case numbers, courts or URLs). Full failure details go by email to the administrator.
+- The control sheet stays private in Google Sheets; the bot can open only that one sheet.
 
 Author: Alejandro Carrillo Gil

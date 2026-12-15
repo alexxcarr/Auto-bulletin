@@ -5,7 +5,8 @@
 # Si GitHub está muy cargado, la corrida puede empezar unos minutos tarde.
 #
 # Las contraseñas NO están en este archivo: llegan desde Settings > Secrets
-# and variables > Actions del repositorio.
+# and variables > Actions del repositorio. Es seguro aunque el repo sea público:
+# los Secrets no se muestran, y los forks y pull requests de otros no los reciben.
 
 name: Boletín diario
 
@@ -57,16 +58,10 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_DESTINATARIO: ${{ secrets.GMAIL_DESTINATARIO }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          AVISOS_TECNICOS_DESTINATARIO: ${{ secrets.AVISOS_TECNICOS_DESTINATARIO }}
           NOMBRE_HOJA: ${{ vars.NOMBRE_HOJA }}
         run: python actualizar_boletin.py
 
-      # Solo si algo falló: guarda el HTML de diagnóstico (puede contener
-      # datos de los asuntos) por 3 días y luego GitHub lo borra solo.
-      - name: Guardar diagnóstico
-        if: failure() || hashFiles('diagnostico_*/**') != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: diagnostico
-          path: diagnostico_*/
-          retention-days: 3
-          if-no-files-found: ignore
+      # A propósito NO se guardan archivos de diagnóstico (HTML de BuhoLegal):
+      # en un repositorio público cualquiera podría descargarlos. El servidor
+      # de GitHub se borra completo al terminar la corrida.
