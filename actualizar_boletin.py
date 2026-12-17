@@ -67,6 +67,22 @@ def _tipo(error):
     return type(error).__name__
 
 
+def _leer_cuentas(texto):
+    """Lee el secret BUHOLEGAL_CUENTAS. Acepta también comillas curvas
+    (“ ”), que el teclado del iPhone pone solo. Si no se puede leer, avisa
+    SIN mostrar el contenido, porque trae contraseñas."""
+    for intento in (texto, texto.replace("“", '"').replace("”", '"')):
+        try:
+            cuentas = json.loads(intento)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(cuentas, list) and all(
+                isinstance(c, dict) and c.get("email") and c.get("password") for c in cuentas):
+            return cuentas
+    sys.exit('El secret BUHOLEGAL_CUENTAS no tiene el formato correcto. Debe verse así: '
+             '[{"email": "...", "password": "..."}, {"email": "...", "password": "..."}]')
+
+
 def _cargar_config():
     """Lee la configuración SOLO de variables de entorno (Secrets de GitHub).
     No existe ningún archivo con contraseñas."""
@@ -78,7 +94,7 @@ def _cargar_config():
     if faltan:
         sys.exit("Faltan estas variables (Secrets de GitHub): " + ", ".join(faltan))
     return SimpleNamespace(
-        CUENTAS_BUHOLEGAL=json.loads(e["BUHOLEGAL_CUENTAS"]),
+        CUENTAS_BUHOLEGAL=_leer_cuentas(e["BUHOLEGAL_CUENTAS"]),
         GMAIL_REMITENTE=e["GMAIL_REMITENTE"],
         GMAIL_APP_PASSWORD=e["GMAIL_APP_PASSWORD"],
         GMAIL_DESTINATARIO=e["GMAIL_DESTINATARIO"],
