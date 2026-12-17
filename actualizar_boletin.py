@@ -409,6 +409,22 @@ def enviar_whatsapp_cambios(cambios):
         print(f"No se pudo enviar el WhatsApp ({respuesta.status_code}): {respuesta.text}")
 
 
+FRASE_SIN_CAMBIOS = "Hoy no hubo nuevos asuntos"
+
+
+def enviar_correo_sin_cambios():
+    """Avisa al abogado que se revisaron TODOS los asuntos y ninguno cambió."""
+    msg = MIMEText(f"<p style=\"font-family:Arial,sans-serif;\">{FRASE_SIN_CAMBIOS}.</p>",
+                   "html", "utf-8")
+    msg["From"] = config.GMAIL_REMITENTE
+    msg["To"] = config.GMAIL_DESTINATARIO
+    msg["Subject"] = f"Asuntos {datetime.now().strftime('%d/%m/%Y')}"
+    with smtplib.SMTP("smtp.gmail.com", 587) as servidor:
+        servidor.starttls()
+        servidor.login(config.GMAIL_REMITENTE, config.GMAIL_APP_PASSWORD)
+        servidor.send_message(msg)
+
+
 def enviar_correo_cambios(cambios):
     """Envía por Gmail un correo con una tabla de los asuntos que cambiaron hoy."""
     msg = MIMEMultipart()
@@ -675,11 +691,18 @@ def main():
         cambios = [c for c in cambios if c["fila"] not in saltadas]
     print(f"\nHoja guardada. Total de cambios detectados: {len(cambios)}")
 
+    hubo_problemas = bool(fallos or fallos_login or no_revisadas_capacidad or saltadas or not filas)
     if cambios:
         enviar_correo_cambios(cambios)
         print("Correo de aviso enviado.")
+    elif not hubo_problemas:
+        # Solo se dice "no hubo nuevos asuntos" si de verdad se revisaron
+        # TODOS. Si alguno no se pudo revisar, no sabemos si cambió.
+        enviar_correo_sin_cambios()
+        print(f"Correo enviado: {FRASE_SIN_CAMBIOS}.")
     else:
-        print("No hubo cambios hoy, no se envió correo.")
+        print("No hubo cambios en los asuntos revisados, pero algunos no se pudieron"
+              " revisar: NO se envió el aviso de 'sin cambios' al destinatario.")
 
     # ----------------------------------------------------------------
     # Avisos SOLO en consola (el correo es para el abogado principal).
