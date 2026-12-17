@@ -146,6 +146,7 @@ class HojaGoogle:
         if valores:
             self.ws.batch_update(valores, value_input_option="RAW")
             self.ws.batch_format(formatos)
+        self._pendientes = []
         return saltadas
 
 

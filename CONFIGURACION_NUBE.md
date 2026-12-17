@@ -138,7 +138,7 @@ Pestaña **Secrets → New repository secret**, uno por uno:
 | `GMAIL_REMITENTE` | el correo de la cuenta extra |
 | `GMAIL_APP_PASSWORD` | las 16 letras del paso 4 |
 | `GMAIL_DESTINATARIO` | quien recibe el aviso de cambios. **Para la primera corrida pon tu propio correo** |
-| `AVISOS_TECNICOS_DESTINATARIO` | tu correo: aquí llega el detalle cuando algo falla |
+| `AVISOS_TECNICOS_DESTINATARIO` | tu correo: aquí llega el resumen de cada corrida y el detalle cuando algo falla |
 | `GOOGLE_SHEET_ID` | el ID del paso 1.8 |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | la primera línea del paso 2 |
 | `GCP_SERVICE_ACCOUNT` | la segunda línea del paso 2 |
@@ -164,6 +164,19 @@ GitHub solo corre las programaciones que están en la rama principal, y Google (
 5. Si todo está bien, cambia el secret `GMAIL_DESTINATARIO` al correo del abogado.
 
 Desde ese momento corre solo todos los días a las 10:00 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te avisa por correo.
+
+## Qué correos llegan y a quién
+
+Si un asunto no se puede revisar, el script vuelve a intentar **solo ese asunto** cada hora, hasta 4 veces (10:00, 11:00, 12:00, 13:00 y 14:00).
+
+| Qué pasó | Abogado (`GMAIL_DESTINATARIO`) | Tú (`AVISOS_TECNICOS_DESTINATARIO`) |
+|---|---|---|
+| Todo se revisó, sin cambios | "Hoy no hubo nuevos asuntos" | "Todo bien" |
+| Todo se revisó, con cambios | Tabla de cambios | "Todo bien" |
+| Algo falló y nada cambió | Nada mientras se reintenta. Si se resuelve: su correo normal. Si sigue fallando en el 4.º reintento: qué asuntos no se pudieron revisar | Un correo después de cada intento: si ya se resolvió o no, con el detalle |
+| Algo cambió y algo falló | Desde el primer correo: los cambios y la lista de los que fallaron. Después, una actualización cuando un pendiente se resuelve o al llegar al 4.º reintento | Un correo después de cada intento |
+
+Al abogado nunca le llegan detalles técnicos (motivos de error). Para probar sin esperar horas, crea las variables `REINTENTOS` y `MINUTOS_ENTRE_REINTENTOS` (por ejemplo `1` y `2`) y bórralas después.
 
 ## Si algo falla
 

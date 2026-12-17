@@ -3,3 +3,4 @@ playwright
 requests
 gspread>=6,<7
 google-auth
+tzdata

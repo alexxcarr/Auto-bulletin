@@ -29,7 +29,9 @@ permissions:
 jobs:
   revisar:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # La revisión tarda minutos, pero si algo falla se reintenta cada hora
+    # hasta 4 veces (~4 h). GitHub permite hasta 6 h por corrida.
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
@@ -60,6 +62,9 @@ jobs:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           AVISOS_TECNICOS_DESTINATARIO: ${{ secrets.AVISOS_TECNICOS_DESTINATARIO }}
           NOMBRE_HOJA: ${{ vars.NOMBRE_HOJA }}
+          # Opcionales (por defecto 4 reintentos, cada 60 minutos):
+          REINTENTOS: ${{ vars.REINTENTOS }}
+          MINUTOS_ENTRE_REINTENTOS: ${{ vars.MINUTOS_ENTRE_REINTENTOS }}
         run: python actualizar_boletin.py
 
       # A propósito NO se guardan archivos de diagnóstico (HTML de BuhoLegal):

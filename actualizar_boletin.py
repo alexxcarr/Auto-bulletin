@@ -17,8 +17,10 @@ Cómo funciona, en resumen:
      cada URL, leyendo la fecha y el texto del último acuerdo.
   4. Si algo cambió respecto a lo que ya había en la hoja, actualiza
      esas dos celdas, pinta la fila y la agrega a la lista de cambios.
-  5. Al final guarda los cambios y, si hubo, te envía un correo
-     de Gmail con el resumen.
+  5. Guarda los cambios y manda el correo al destinatario: la tabla de
+     cambios, o "Hoy no hubo nuevos asuntos".
+  6. Si algún asunto no se pudo revisar, lo reintenta cada hora (hasta 4
+     veces) y avisa al administrador después de cada intento.
 
 Configuración (contraseñas, cuentas, ID de la hoja): NO hay ningún archivo
 con contraseñas. Todo llega como variables de entorno desde los "Secrets"
@@ -37,14 +39,14 @@ import re
 import json
 import time
 import html
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 
 import requests
 from playwright.sync_api import sync_playwright, expect
 import smtplib
 from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 from hoja_control import HojaExcel, HojaGoogle, credenciales_google
 
@@ -341,37 +343,6 @@ def encontrar_filas_con_datos(hoja):
     return filas
 
 
-def construir_tabla_html(cambios):
-    """Arma una tabla HTML con los asuntos que cambiaron, igual al formato
-    que ya usas para avisarle al abogado."""
-    encabezados = ["Juzgado", "Actor", "Demandado", "Tipo de Juicio", "Número Exp",
-                   "Fecha publicación acuerdo", "Ultimo acuerdo"]
-
-    estilo_celda = "border:1px solid #999999; padding:6px; font-family:Arial,sans-serif; font-size:13px; vertical-align:top;"
-    estilo_encabezado = estilo_celda + " background-color:#d9d9d9; font-weight:bold; text-align:left;"
-
-    filas_html = ""
-    for c in cambios:
-        valores = [c["juzgado"], c["actor"], c["demandado"], c["tipo_juicio"],
-                   c["numero_exp"], c["fecha"], c["acuerdo"]]
-        celdas = "".join(f'<td style="{estilo_celda}">{html.escape(str(v or ""))}</td>' for v in valores)
-        filas_html += f"<tr>{celdas}</tr>\n"
-
-    encabezado_html = "".join(f'<th style="{estilo_encabezado}">{html.escape(h)}</th>' for h in encabezados)
-
-    return f"""\
-<html>
-<body style="font-family:Arial,sans-serif;">
-<p>Asuntos {datetime.now().strftime('%d/%m/%Y')}</p>
-<table style="border-collapse:collapse;">
-<tr>{encabezado_html}</tr>
-{filas_html}
-</table>
-</body>
-</html>
-"""
-
-
 def enviar_whatsapp_cambios(cambios):
     """Envía un resumen por WhatsApp usando la API oficial de Meta (Cloud API).
     Requiere que en config.py estén configurados WHATSAPP_TOKEN,
@@ -409,45 +380,23 @@ def enviar_whatsapp_cambios(cambios):
         print(f"No se pudo enviar el WhatsApp ({respuesta.status_code}): {respuesta.text}")
 
 
-FRASE_SIN_CAMBIOS = "Hoy no hubo nuevos asuntos"
-
-
-def enviar_correo_sin_cambios():
-    """Avisa al abogado que se revisaron TODOS los asuntos y ninguno cambió."""
-    msg = MIMEText(f"<p style=\"font-family:Arial,sans-serif;\">{FRASE_SIN_CAMBIOS}.</p>",
-                   "html", "utf-8")
-    msg["From"] = config.GMAIL_REMITENTE
-    msg["To"] = config.GMAIL_DESTINATARIO
-    msg["Subject"] = f"Asuntos {datetime.now().strftime('%d/%m/%Y')}"
-    with smtplib.SMTP("smtp.gmail.com", 587) as servidor:
-        servidor.starttls()
-        servidor.login(config.GMAIL_REMITENTE, config.GMAIL_APP_PASSWORD)
-        servidor.send_message(msg)
-
-
-def enviar_correo_cambios(cambios):
-    """Envía por Gmail un correo con una tabla de los asuntos que cambiaron hoy."""
-    msg = MIMEMultipart()
-    msg["From"] = config.GMAIL_REMITENTE
-    msg["To"] = config.GMAIL_DESTINATARIO
-    msg["Subject"] = f"Asuntos {datetime.now().strftime('%d/%m/%Y')}"
-    msg.attach(MIMEText(construir_tabla_html(cambios), "html"))
-
-    with smtplib.SMTP("smtp.gmail.com", 587) as servidor:
-        servidor.starttls()
-        servidor.login(config.GMAIL_REMITENTE, config.GMAIL_APP_PASSWORD)
-        servidor.send_message(msg)
-
-
-def _registrar_fallo(hoja, fila, error):
-    """Arma el registro de un asunto que no se pudo leer, para el aviso en
-    consola (NO para el correo, que va al abogado principal)."""
+def _datos_asunto(hoja, fila):
+    """Los datos que identifican un asunto (para tablas y avisos)."""
     return {
         "fila": fila,
         "numero_exp": hoja.valor(fila, COL_NUM_EXP),
         "juzgado": hoja.valor(fila, COL_JUZGADO),
-        "motivo": str(error).splitlines()[0],
+        "actor": hoja.valor(fila, COL_ACTOR),
+        "demandado": hoja.valor(fila, COL_DEMANDADO),
+        "tipo_juicio": hoja.valor(fila, COL_TIPO_JUICIO),
     }
+
+
+def _registrar_fallo(hoja, fila, error):
+    """Arma el registro de un asunto que no se pudo leer."""
+    datos = _datos_asunto(hoja, fila)
+    datos["motivo"] = str(error).splitlines()[0]
+    return datos
 
 
 def procesar_filas(page, hoja, filas, cambios, fallos):
@@ -505,14 +454,6 @@ def procesar_filas(page, hoja, filas, cambios, fallos):
         time.sleep(1.5)  # pausa breve para no saturar el sitio
 
 
-def repartir(lista, partes):
-    """Reparte una lista en 'partes' grupos lo más parejos posible."""
-    grupos = [[] for _ in range(partes)]
-    for i, elemento in enumerate(lista):
-        grupos[i % partes].append(elemento)
-    return grupos
-
-
 class _Tee:
     """Duplica lo que se imprime: lo manda a la consola Y a un archivo de log,
     para que siempre quede registro de la corrida aunque nadie la esté viendo."""
@@ -549,19 +490,6 @@ def _configurar_log():
         return None
 
 
-def _redistribuir(pendientes, trabajadores, no_revisadas):
-    """Reparte las filas 'pendientes' (de cuentas que no entraron) entre las
-    cuentas activas, sin pasar del límite seguro por cuenta. Las que no quepan
-    se registran en 'no_revisadas'."""
-    for fila in pendientes:
-        candidatos = [t for t in trabajadores if len(t["filas"]) < LIMITE_POR_CUENTA]
-        if not candidatos:
-            no_revisadas.append(fila)
-            continue
-        elegido = min(candidatos, key=lambda t: len(t["filas"]))
-        elegido["filas"].append(fila)
-
-
 def _ocultar_en_log_de_github(cuentas):
     """En GitHub Actions, pide que los correos y contraseñas de BuhoLegal se
     muestren como *** en el registro de la corrida (segunda capa de
@@ -584,56 +512,188 @@ def abrir_hoja():
                      col_ultima=COL_LINK)
 
 
-def enviar_correo_tecnico(lineas):
-    """Manda el detalle completo de los problemas (con expedientes y motivos)
-    al administrador, por correo privado en vez del registro público."""
-    msg = MIMEText("\n".join(lineas), "plain", "utf-8")
+# ------------------------------------------------------------------
+# REINTENTOS
+# ------------------------------------------------------------------
+
+# Si algún asunto no se pudo revisar, se reintenta SOLO ese asunto cada
+# hora, hasta 4 veces. Se pueden cambiar con las variables de GitHub
+# REINTENTOS y MINUTOS_ENTRE_REINTENTOS (útil para hacer pruebas rápidas).
+REINTENTOS = int(os.environ.get("REINTENTOS") or 4)
+ESPERA_REINTENTO = int(os.environ.get("MINUTOS_ENTRE_REINTENTOS") or 60) * 60
+
+ZONA_HORARIA = ZoneInfo("America/Mexico_City")
+
+
+def ahora():
+    """Hora de Ciudad de México (el servidor de GitHub usa hora UTC)."""
+    return datetime.now(ZONA_HORARIA)
+
+
+# ------------------------------------------------------------------
+# CORREOS
+# ------------------------------------------------------------------
+
+FRASE_SIN_CAMBIOS = "Hoy no hubo nuevos asuntos"
+
+_ESTILO_CELDA = ("border:1px solid #999999; padding:6px; font-family:Arial,sans-serif;"
+                 " font-size:13px; vertical-align:top;")
+_ESTILO_ENCABEZADO = _ESTILO_CELDA + " background-color:#d9d9d9; font-weight:bold; text-align:left;"
+
+
+def _tabla_html(encabezados, filas):
+    cab = "".join(f'<th style="{_ESTILO_ENCABEZADO}">{html.escape(h)}</th>' for h in encabezados)
+    cuerpo = "".join(
+        "<tr>" + "".join(f'<td style="{_ESTILO_CELDA}">{html.escape(str(v or ""))}</td>' for v in fila) + "</tr>\n"
+        for fila in filas)
+    return f'<table style="border-collapse:collapse;">\n<tr>{cab}</tr>\n{cuerpo}</table>'
+
+
+def _tabla_cambios(cambios):
+    """La misma tabla que ya recibía el abogado."""
+    return _tabla_html(
+        ["Juzgado", "Actor", "Demandado", "Tipo de Juicio", "Número Exp",
+         "Fecha publicación acuerdo", "Ultimo acuerdo"],
+        [[c["juzgado"], c["actor"], c["demandado"], c["tipo_juicio"], c["numero_exp"],
+          c["fecha"], c["acuerdo"]] for c in cambios])
+
+
+def _tabla_pendientes(pendientes):
+    """Asuntos que no se pudieron revisar (sin detalles técnicos)."""
+    return _tabla_html(
+        ["Juzgado", "Actor", "Demandado", "Tipo de Juicio", "Número Exp"],
+        [[a["juzgado"], a["actor"], a["demandado"], a["tipo_juicio"], a["numero_exp"]]
+         for a in pendientes])
+
+
+def _p(texto):
+    return f"<p>{html.escape(texto)}</p>"
+
+
+def _html(*bloques):
+    return ('<html>\n<body style="font-family:Arial,sans-serif;">\n'
+            + "\n".join(bloques) + "\n</body>\n</html>\n")
+
+
+def _enviar(destinatario, asunto, cuerpo, formato="html"):
+    msg = MIMEText(cuerpo, formato, "utf-8")
     msg["From"] = config.GMAIL_REMITENTE
-    msg["To"] = config.AVISOS_TECNICOS_DESTINATARIO
-    msg["Subject"] = f"Boletín: problemas en la corrida del {datetime.now().strftime('%d/%m/%Y')}"
+    msg["To"] = destinatario
+    msg["Subject"] = asunto
     with smtplib.SMTP("smtp.gmail.com", 587) as servidor:
         servidor.starttls()
         servidor.login(config.GMAIL_REMITENTE, config.GMAIL_APP_PASSWORD)
         servidor.send_message(msg)
 
 
-def main():
-    global config
-    config = _cargar_config()
-    cuentas = config.CUENTAS_BUHOLEGAL
-    _ocultar_en_log_de_github(cuentas)
+def correo_abogado(cambios, pendientes, ya_notificado, es_ultimo, proximo, total):
+    """Decide qué recibe el abogado después de cada intento.
+    Devuelve (asunto, html) o None si en este intento no le toca nada.
 
-    ruta_log = _configurar_log()
-    if ruta_log:
-        print(f"(Registro de esta corrida: {ruta_log})")
+    - Hubo cambios: se mandan de inmediato, y si hay asuntos pendientes se
+      listan abajo.
+    - No hubo cambios y todo se revisó: "Hoy no hubo nuevos asuntos" (o, si
+      ya se le había avisado de pendientes, que ya se revisaron sin cambios).
+    - No hubo cambios y quedan pendientes: nada, hasta el último reintento;
+      ahí se le avisa qué asuntos no se pudieron revisar."""
+    fecha = ahora().strftime("%d/%m/%Y")
+    asunto = f"Asuntos {fecha}" if not ya_notificado else f"Asuntos {fecha} (actualización {ahora():%H:%M})"
 
-    hoja = abrir_hoja()
+    bloque_pendientes = []
+    if pendientes:
+        if es_ultimo:
+            nota = (f"Los siguientes {len(pendientes)} asunto(s) no se pudieron revisar hoy "
+                    f"después de {REINTENTOS} reintentos. Revísalos directamente en BuhoLegal:")
+        else:
+            nota = (f"Los siguientes {len(pendientes)} asunto(s) no se pudieron revisar. "
+                    f"Se volverán a revisar automáticamente a las {proximo:%H:%M}:")
+        bloque_pendientes = [_p(nota), _tabla_pendientes(pendientes)]
 
-    filas = encontrar_filas_con_datos(hoja)
-    print(f"Se encontraron {len(filas)} asuntos con URL en la hoja.")
+    if cambios:
+        return asunto, _html(_p(f"Asuntos {fecha}"), _tabla_cambios(cambios), *bloque_pendientes)
+    if not pendientes:
+        if not ya_notificado:
+            return asunto, _html(_p(f"{FRASE_SIN_CAMBIOS}."))
+        return asunto, _html(_p("Ya se revisaron los asuntos que estaban pendientes. No tuvieron cambios."))
+    if es_ultimo:
+        if not ya_notificado:
+            revisados = total - len(pendientes)
+            return asunto, _html(
+                _p(f"Se revisaron {revisados} de {total} asuntos y en ninguno hubo acuerdos nuevos."),
+                *bloque_pendientes)
+        return asunto, _html(*bloque_pendientes)
+    return None
 
-    if len(filas) > LIMITE_POR_CUENTA * len(cuentas):
-        print(f"AVISO: tienes más asuntos que el límite seguro de {len(cuentas)} cuenta(s) combinadas.")
 
-    grupos = repartir(filas, len(cuentas))
+def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, proximo, aviso_abogado):
+    """Resumen para AVISOS_TECNICOS_DESTINATARIO después de CADA intento."""
+    fecha = ahora().strftime("%d/%m/%Y")
+    nombre = "Revisión inicial" if intento == 0 else f"Reintento {intento} de {REINTENTOS}"
+    lineas = [f"{nombre} ({ahora():%H:%M}).", ""]
 
-    cambios = []
-    fallos = []
-    fallos_login = []
-    no_revisadas_capacidad = []
+    if not pendientes and intento == 0:
+        asunto = f"Boletín {fecha}: todo bien"
+        lineas += [f"Se revisaron los {total} asuntos sin fallos.",
+                   f"Asuntos con cambios: {len(cambios)}."]
+    elif not pendientes:
+        asunto = f"Boletín {fecha}: resuelto en el reintento {intento}"
+        lineas += [f"Ya se revisaron todos los asuntos pendientes ({resueltos}).",
+                   f"Con cambios: {len(cambios)}."]
+    else:
+        asunto = f"Boletín {fecha}: {len(pendientes)} asunto(s) sin revisar ({nombre.lower()})"
+        if intento > 0:
+            lineas.append(f"Resueltos en este reintento: {resueltos}.")
+        lineas += [f"Siguen sin revisar: {len(pendientes)}.",
+                   f"Asuntos con cambios en este intento: {len(cambios)}.", "", "Detalle:"]
+        lineas += _DETALLE_TECNICO or ["  (sin detalle)"]
+        lineas.append("")
+        lineas.append("Ya no habrá más reintentos hoy." if es_ultimo
+                      else f"Próximo reintento: {proximo:%H:%M}.")
+
+    lineas += ["", f"Correo al destinatario: {aviso_abogado}."]
+    return asunto, "\n".join(lineas)
+
+
+# ------------------------------------------------------------------
+# UNA PASADA: iniciar sesión, repartir y revisar una lista de filas
+# ------------------------------------------------------------------
+
+def _clave(hoja, fila):
+    """Identifica un asunto por su link y su filtro, no por su número de
+    fila: si alguien inserta o borra filas entre reintentos, lo seguimos
+    encontrando."""
+    return (str(hoja.valor(fila, COL_LINK) or "").strip(),
+            str(hoja.valor(fila, COL_FILTRO) or "").strip())
+
+
+def _mapa_claves(hoja):
+    mapa = {}
+    for fila in encontrar_filas_con_datos(hoja):
+        mapa.setdefault(_clave(hoja, fila), []).append(fila)
+    return mapa
+
+
+def una_pasada(hoja, filas, cuentas, uso):
+    """Revisa 'filas'. 'uso' lleva cuántas consultas lleva cada cuenta HOY
+    (entre todos los intentos), para no pasar de LIMITE_POR_CUENTA."""
+    res = {"cambios": [], "fallos": [], "fallos_login": [], "sin_cupo": [], "activas": 0}
+    if not filas:
+        return res
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=MODO_SILENCIOSO)
 
-        # --- Fase 1: iniciar sesión en cada cuenta que tiene asuntos ---
-        trabajadores = []   # cuentas que SÍ entraron, con su página y sus filas
-        pendientes = []     # filas de cuentas que NO entraron (para redistribuir)
-
-        for n, (cuenta, filas_cuenta) in enumerate(zip(cuentas, grupos), start=1):
-            if not filas_cuenta:
+        # --- Iniciar sesión, empezando por las cuentas con más cupo, y solo
+        #     con las necesarias para cubrir las filas de esta pasada ---
+        activas = []
+        orden = sorted(enumerate(cuentas, start=1), key=lambda x: uso[x[1]["email"]])
+        for n, cuenta in orden:
+            cupo = sum(LIMITE_POR_CUENTA - uso[a["email"]] for a in activas)
+            if cupo >= len(filas):
+                break
+            if uso[cuenta["email"]] >= LIMITE_POR_CUENTA:
                 continue
-            email = cuenta["email"]
-            etiqueta = f"cuenta {n}"  # nombre sin datos personales para el registro
+            email, etiqueta = cuenta["email"], f"cuenta {n}"
             context = browser.new_context(viewport={"width": 1366, "height": 768})
             page = context.new_page()
             try:
@@ -649,121 +709,171 @@ def main():
                 except Exception:
                     pass
                 texto = str(e).lower()
-                fallos_login.append({
-                    "email": email,
-                    "etiqueta": etiqueta,
-                    "tipo": _tipo(e),
-                    "num_asuntos": len(filas_cuenta),
+                res["fallos_login"].append({
+                    "email": email, "etiqueta": etiqueta, "tipo": _tipo(e),
                     "motivo": str(e).splitlines()[0],
                     "sitio_no_respondio": ("goto" in texto) or ("navigating to" in texto),
                 })
-                pendientes.extend(filas_cuenta)
                 continue
-            trabajadores.append({"email": email, "etiqueta": etiqueta, "context": context,
-                                 "page": page, "filas": list(filas_cuenta)})
+            activas.append({"email": email, "etiqueta": etiqueta,
+                            "context": context, "page": page, "filas": []})
+        res["activas"] = len(activas)
 
-        # --- Redistribuir las filas de las cuentas que no entraron ---
-        if pendientes:
-            if trabajadores:
-                print(f"\nRedistribuyendo {len(pendientes)} asunto(s) de cuenta(s) que no "
-                      f"entraron entre las {len(trabajadores)} cuenta(s) activa(s)...")
-                _redistribuir(pendientes, trabajadores, no_revisadas_capacidad)
-            else:
-                no_revisadas_capacidad.extend(pendientes)  # no entró nadie
+        # --- Repartir parejo sin pasar el límite de cada cuenta ---
+        for fila in filas:
+            libres = [a for a in activas if uso[a["email"]] + len(a["filas"]) < LIMITE_POR_CUENTA]
+            if not libres:
+                res["sin_cupo"].append(fila)
+                continue
+            min(libres, key=lambda a: len(a["filas"]))["filas"].append(fila)
 
-        # --- Fase 2: revisar las filas de cada cuenta activa ---
-        for t in trabajadores:
-            print(f"\nRevisando {len(t['filas'])} asuntos con la {t['etiqueta']}...")
-            procesar_filas(t["page"], hoja, sorted(t["filas"]), cambios, fallos)
+        # --- Revisar ---
+        for a in activas:
+            if a["filas"]:
+                print(f"\nRevisando {len(a['filas'])} asuntos con la {a['etiqueta']}...")
+                uso[a["email"]] += len(a["filas"])
+                procesar_filas(a["page"], hoja, sorted(a["filas"]), res["cambios"], res["fallos"])
             try:
-                t["context"].close()
+                a["context"].close()
             except Exception:
                 pass
-
         browser.close()
+    return res
 
-    saltadas = hoja.guardar() or []
-    if saltadas:
-        # Alguien movió filas mientras corría: esos cambios NO se escribieron
-        # (para no ponerlos en el asunto equivocado) y tampoco van al correo.
-        print(f"\nAVISO: las filas {saltadas} cambiaron de lugar durante la corrida;"
-              " no se escribieron. Se revisarán en la próxima corrida.")
-        cambios = [c for c in cambios if c["fila"] not in saltadas]
-    print(f"\nHoja guardada. Total de cambios detectados: {len(cambios)}")
 
-    hubo_problemas = bool(fallos or fallos_login or no_revisadas_capacidad or saltadas or not filas)
-    if cambios:
-        enviar_correo_cambios(cambios)
-        print("Correo de aviso enviado.")
-    elif not hubo_problemas:
-        # Solo se dice "no hubo nuevos asuntos" si de verdad se revisaron
-        # TODOS. Si alguno no se pudo revisar, no sabemos si cambió.
-        enviar_correo_sin_cambios()
-        print(f"Correo enviado: {FRASE_SIN_CAMBIOS}.")
-    else:
-        print("No hubo cambios en los asuntos revisados, pero algunos no se pudieron"
-              " revisar: NO se envió el aviso de 'sin cambios' al destinatario.")
-
-    # ----------------------------------------------------------------
-    # Avisos SOLO en consola (el correo es para el abogado principal).
-    # ----------------------------------------------------------------
-    ninguna_entro = len(trabajadores) == 0 and len(fallos_login) > 0
-    sitio_caido = ninguna_entro and all(f["sitio_no_respondio"] for f in fallos_login)
-
-    # 1) Cuentas que no pudieron iniciar sesión.
-    if fallos_login:
+def _reporte_consola(res):
+    """Resumen de problemas de una pasada. En GitHub solo muestra filas y
+    tipos de error; el detalle completo va al correo técnico."""
+    if res["fallos_login"]:
         print("\n" + "!" * 64)
-        if sitio_caido:
-            print("LA PÁGINA DE BUHOLEGAL PARECE ESTAR CAÍDA O NO RESPONDE.")
-            print("Ninguna cuenta pudo abrir el sitio, así que NO se revisó ningún")
-            print("asunto y la hoja quedó igual. Vuelve a correr el programa más")
-            print("tarde, cuando el sitio se recupere.")
-        elif ninguna_entro:
-            print("NINGUNA cuenta pudo iniciar sesión: NO se revisó ningún asunto y la")
-            print("hoja quedó igual. Esto suele pasar cuando BuhoLegal cambia la página")
-            print("de login. Revisa el HTML guardado en la carpeta diagnostico_login\\")
-            print("y avisa a quien mantiene el script. Detalle por cuenta:")
-            for f in fallos_login:
-                avisar(f"  - {f['email']}: {f['motivo']}",
-                       f"  - {f['etiqueta']}: {f['tipo']}")
+        if res["activas"] == 0:
+            if all(f["sitio_no_respondio"] for f in res["fallos_login"]):
+                print("LA PÁGINA DE BUHOLEGAL PARECE ESTAR CAÍDA O NO RESPONDE.")
+            else:
+                print("NINGUNA cuenta pudo iniciar sesión. Si se repite, puede que")
+                print("BuhoLegal haya cambiado su página de login.")
+            print("No se revisó ningún asunto en este intento. Detalle por cuenta:")
         else:
             print("AVISO: algunas cuentas no pudieron iniciar sesión:")
-            for f in fallos_login:
-                avisar(f"  - {f['email']}: no entró ({f['num_asuntos']} asunto(s) suyos)."
-                       f"\n      Motivo: {f['motivo']}",
-                       f"  - {f['etiqueta']}: no entró ({f['num_asuntos']} asunto(s) suyos). {f['tipo']}")
-            print("  -> Sus asuntos se redistribuyeron a las cuentas que sí entraron.")
+        for f in res["fallos_login"]:
+            avisar(f"  - {f['email']}: {f['motivo']}", f"  - {f['etiqueta']}: {f['tipo']}")
         print("!" * 64)
 
-    # 2) Asuntos que no cupieron en ninguna cuenta activa (por límite de consultas).
-    if no_revisadas_capacidad and len(trabajadores) > 0:
+    if res["sin_cupo"]:
         print("\n" + "=" * 64)
-        print(f"ATENCIÓN: {len(no_revisadas_capacidad)} asunto(s) NO se revisaron por falta")
-        print("de cupo en las cuentas activas (límite de consultas por cuenta).")
-        print("  Filas: " + ", ".join(str(x) for x in sorted(no_revisadas_capacidad)))
-        print("Revísalos a mano o corre de nuevo cuando la otra cuenta vuelva a entrar.")
+        avisar(f"{len(res['sin_cupo'])} asunto(s) NO se revisaron por falta de cupo en las "
+               f"cuentas que sí entraron. Filas: " + ", ".join(str(x) for x in sorted(res["sin_cupo"])))
         print("=" * 64)
 
-    # 3) Asuntos que sí se intentaron pero no se pudieron leer.
-    if fallos:
+    if res["fallos"]:
         print("\n" + "=" * 64)
-        print(f"ATENCIÓN: {len(fallos)} asunto(s) NO se pudieron revisar hoy.")
-        print("Revísalos a mano en BuhoLegal:")
-        for f in fallos:
+        print(f"ATENCIÓN: {len(res['fallos'])} asunto(s) NO se pudieron leer:")
+        for f in res["fallos"]:
             avisar(f"  - Exp {f['numero_exp']}  (fila {f['fila']}) - {f['juzgado']}"
                    f"\n      Motivo: {f['motivo']}",
                    f"  - Fila {f['fila']}")
         print("=" * 64)
 
-    # 4) Éxito real: solo si no hubo NINGÚN problema.
-    if not fallos and not fallos_login and not no_revisadas_capacidad:
-        print("Sin fallos: todos los asuntos se revisaron correctamente.")
-    elif config.AVISOS_TECNICOS_DESTINATARIO:
-        try:
-            enviar_correo_tecnico(_DETALLE_TECNICO)
-            print("\nEl detalle completo de los problemas se envió por correo al administrador.")
-        except Exception as e:
-            print(f"\nNo se pudo enviar el correo técnico ({_tipo(e)}).")
+
+# ------------------------------------------------------------------
+# PROGRAMA PRINCIPAL
+# ------------------------------------------------------------------
+
+def main():
+    global config
+    config = _cargar_config()
+    cuentas = config.CUENTAS_BUHOLEGAL
+    _ocultar_en_log_de_github(cuentas)
+
+    ruta_log = _configurar_log()
+    if ruta_log:
+        print(f"(Registro de esta corrida: {ruta_log})")
+
+    admin = config.AVISOS_TECNICOS_DESTINATARIO
+    uso = {c["email"]: 0 for c in cuentas}   # consultas usadas hoy por cuenta
+    abogado_notificado = False
+    claves_pendientes = None                 # None = primera pasada (revisar todo)
+    total = 0
+
+    for intento in range(REINTENTOS + 1):
+        _DETALLE_TECNICO.clear()
+
+        if intento > 0:
+            print(f"\nEsperando hasta las {ahora() + timedelta(seconds=ESPERA_REINTENTO):%H:%M}"
+                  f" para el reintento {intento} de {REINTENTOS}...")
+            time.sleep(ESPERA_REINTENTO)
+
+        # Se vuelve a abrir la hoja en cada intento para leer lo más reciente
+        # (alguien pudo editarla mientras tanto).
+        hoja = abrir_hoja()
+        mapa = _mapa_claves(hoja)
+
+        if claves_pendientes is None:
+            filas = sorted(f for fs in mapa.values() for f in fs)
+            total = len(filas)
+            print(f"Se encontraron {total} asuntos con URL en la hoja.")
+            if not filas:
+                print("No hay nada que revisar.")
+                if admin:
+                    _enviar(admin, f"Boletín {ahora():%d/%m/%Y}: la hoja no tiene asuntos con URL",
+                            "No se encontraron asuntos con link en la columna K. "
+                            "No se envió nada al destinatario.", "plain")
+                return
+        else:
+            filas = sorted(f for c in claves_pendientes for f in mapa.get(c, []))
+            print(f"\n=== Reintento {intento} de {REINTENTOS}: {len(filas)} asunto(s) pendiente(s) ===")
+            borrados = sum(1 for c in claves_pendientes if c not in mapa)
+            if borrados:
+                print(f"{borrados} asunto(s) pendiente(s) ya no están en la hoja; se omiten.")
+
+        res = una_pasada(hoja, filas, cuentas, uso)
+
+        saltadas = hoja.guardar() or []
+        if saltadas:
+            # Alguien movió filas durante la revisión: no se escribieron (para no
+            # ponerlas en el asunto equivocado) y se vuelven a revisar.
+            print(f"\nAVISO: las filas {saltadas} cambiaron de lugar durante la revisión;"
+                  " se volverán a revisar.")
+            res["cambios"] = [c for c in res["cambios"] if c["fila"] not in saltadas]
+
+        _reporte_consola(res)
+
+        filas_pend = sorted({f["fila"] for f in res["fallos"]} | set(res["sin_cupo"]) | set(saltadas))
+        pendientes = [_datos_asunto(hoja, f) for f in filas_pend]
+        claves_pendientes = list(dict.fromkeys(_clave(hoja, f) for f in filas_pend))
+        resueltos = len(filas) - len(filas_pend)
+        es_ultimo = not pendientes or intento == REINTENTOS
+        proximo = None if es_ultimo else ahora() + timedelta(seconds=ESPERA_REINTENTO)
+
+        print(f"\nCambios en este intento: {len(res['cambios'])}. Sin revisar: {len(pendientes)}.")
+
+        # --- Abogado ---
+        correo = correo_abogado(res["cambios"], pendientes, abogado_notificado,
+                                es_ultimo, proximo, total)
+        if correo:
+            _enviar(config.GMAIL_DESTINATARIO, *correo)
+            abogado_notificado = True
+            aviso_abogado = f'"{correo[0]}"'
+            print("Correo enviado al destinatario.")
+        else:
+            aviso_abogado = "no se envió (se espera al siguiente reintento)"
+            print("No se envió correo al destinatario en este intento.")
+
+        # --- Administrador: después de cada intento ---
+        if admin:
+            try:
+                _enviar(admin, *correo_admin(intento, res["cambios"], pendientes, resueltos,
+                                             total, es_ultimo, proximo, aviso_abogado), "plain")
+            except Exception as e:
+                print(f"No se pudo enviar el correo técnico ({_tipo(e)}).")
+
+        if es_ultimo:
+            break
+
+    if not claves_pendientes:
+        print("\nSin pendientes: todos los asuntos se revisaron correctamente.")
+    else:
+        print(f"\n{len(claves_pendientes)} asunto(s) quedaron sin revisar hoy.")
 
 
 if __name__ == "__main__":
