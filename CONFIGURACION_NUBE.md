@@ -33,7 +33,7 @@ Dos cosas que solo pasan con un repo **público**:
 2. Clic en **+ Nuevo → Subir archivo** y elige tu `Control_Asuntos.xlsx`.
 3. Cuando termine de subir, dale doble clic. Se abre una vista previa con el letrero `.XLSX` junto al nombre.
 4. Menú **Archivo → Guardar como Hojas de cálculo de Google**. Se abre una pestaña nueva con la versión de Google, sin el letrero `.XLSX`. **Desde ahora trabajas solo en esta.**
-5. En esa versión nueva, menú **Archivo → Configuración**:
+5. En esa versión nueva, menú **Archivo → Configuración** (este menú no existe en la app de Hojas de cálculo del celular: hazlo desde un navegador; en iPhone, Safari con "Solicitar sitio web de escritorio"):
    - **Configuración regional:** México.
    - **Zona horaria:** (GMT-06:00) Ciudad de México.
    - Clic en **Guardar configuración**.
