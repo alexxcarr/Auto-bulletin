@@ -17,10 +17,13 @@ name: Boletín diario
 on:
   schedule:
     - cron: "7 15 * * *"
-    # PRUEBA TEMPORAL: solo el 18 de diciembre a las 11:59 CDMX (17:59 UTC),
-    # para confirmar que las corridas programadas sí arrancan. Borrar después.
-    - cron: "59 17 18 12 *"
-  workflow_dispatch: {}   # botón "Run workflow" para correrlo a mano
+  workflow_dispatch:      # botón "Run workflow" (a mano) o el respaldo externo
+    inputs:
+      origen:
+        description: "manual = siempre corre; respaldo = solo si hoy no ha corrido"
+        type: choice
+        options: [manual, respaldo]
+        default: manual
 
 # Nunca dos corridas al mismo tiempo (gastarían consultas de BuhoLegal dos veces).
 concurrency:
@@ -32,9 +35,41 @@ concurrency:
 permissions:
   contents: read
   id-token: write
+  actions: read   # para consultar si hoy ya hubo una corrida exitosa
 
 jobs:
+  # GitHub no garantiza que la corrida programada arranque, así que también la
+  # dispara un respaldo externo. Este paso evita que el boletín corra dos veces
+  # el mismo día: si la corrida es programada o de respaldo y hoy (hora CDMX) ya
+  # hubo una exitosa, termina sin revisar nada ni mandar correos.
+  # Las corridas a mano ("manual") siempre se hacen.
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ya_corrio: ${{ steps.hoy.outputs.ya_corrio }}
+    steps:
+      - id: hoy
+        name: ¿Ya corrió hoy?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APLICA: ${{ github.event_name == 'schedule' || inputs.origen == 'respaldo' }}
+        run: |
+          if [ "$APLICA" != "true" ]; then echo "ya_corrio=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          HOY=$(TZ=America/Mexico_City date +%F)
+          N=$(gh api "repos/${{ github.repository }}/actions/workflows/boletin.yml/runs?status=success&per_page=30" \
+            --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }})
+                   | select((.created_at | fromdateiso8601 - 21600 | strftime(\"%Y-%m-%d\")) == \"$HOY\")] | length")
+          if [ "$N" -gt 0 ]; then
+            echo "Hoy ($HOY) ya hubo una corrida exitosa: no se repite."
+            echo "ya_corrio=si" >> "$GITHUB_OUTPUT"
+          else
+            echo "ya_corrio=no" >> "$GITHUB_OUTPUT"
+          fi
+
   revisar:
+    needs: verificar
+    if: needs.verificar.outputs.ya_corrio != 'si'
     runs-on: ubuntu-latest
     # La revisión tarda minutos, pero si algo falla se reintenta cada hora
     # hasta 3 veces (~3 h). GitHub permite hasta 6 h por corrida.
