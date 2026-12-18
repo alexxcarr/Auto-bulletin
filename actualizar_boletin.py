@@ -19,8 +19,10 @@ Cómo funciona, en resumen:
      esas dos celdas, pinta la fila y la agrega a la lista de cambios.
   5. Guarda los cambios y manda el correo al destinatario: la tabla de
      cambios, o "Hoy no hubo nuevos asuntos".
-  6. Si algún asunto no se pudo revisar, lo reintenta cada hora (hasta 4
+  6. Si algún asunto no se pudo revisar, lo reintenta cada hora (hasta 3
      veces) y avisa al administrador después de cada intento.
+  7. Si BuhoLegal está caído (no se pudo leer NINGÚN asunto), avisa al
+     abogado y al administrador y no reintenta: se revisa al día siguiente.
 
 Configuración (contraseñas, cuentas, ID de la hoja): NO hay ningún archivo
 con contraseñas. Todo llega como variables de entorno desde los "Secrets"
@@ -517,9 +519,9 @@ def abrir_hoja():
 # ------------------------------------------------------------------
 
 # Si algún asunto no se pudo revisar, se reintenta SOLO ese asunto cada
-# hora, hasta 4 veces. Se pueden cambiar con las variables de GitHub
+# hora, hasta 3 veces. Se pueden cambiar con las variables de GitHub
 # REINTENTOS y MINUTOS_ENTRE_REINTENTOS (útil para hacer pruebas rápidas).
-REINTENTOS = int(os.environ.get("REINTENTOS") or 4)
+REINTENTOS = int(os.environ.get("REINTENTOS") or 3)
 ESPERA_REINTENTO = int(os.environ.get("MINUTOS_ENTRE_REINTENTOS") or 60) * 60
 
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
@@ -652,6 +654,35 @@ def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, prox
 
     lineas += ["", f"Correo al destinatario: {aviso_abogado}."]
     return asunto, "\n".join(lineas)
+
+
+def buholegal_inactivo(res, filas, filas_pend):
+    """True si en la revisión inicial NO se pudo leer ningún asunto y la
+    causa parece ser el sitio, no el script:
+      - ninguna cuenta pudo abrir BuhoLegal, o
+      - alguna cuenta sí entró, pero ninguna página de asunto cargó.
+    Si alguna cuenta falló por otra razón (p. ej. BuhoLegal cambió su página
+    de login), NO se considera sitio caído: eso hay que arreglarlo en el
+    script, y sigue el flujo normal de reintentos."""
+    if not filas or len(filas_pend) < len(filas) or res["cambios"]:
+        return False
+    if any(not f["sitio_no_respondio"] for f in res["fallos_login"]):
+        return False
+    return bool(res["fallos_login"] or res["fallos"])
+
+
+def correos_inactivo(total):
+    """(correo abogado, correo admin) cuando BuhoLegal está caído."""
+    fecha = ahora().strftime("%d/%m/%Y")
+    texto = (f"BuhoLegal está inactivo: la página no respondió y hoy no se pudo revisar "
+             f"ninguno de los {total} asuntos. Se revisarán automáticamente en la próxima "
+             f"revisión diaria (mañana a las 10:00).")
+    abogado = (f"Asuntos {fecha}: BuhoLegal inactivo", _html(_p(texto)))
+    admin = (f"Boletín {fecha}: BuhoLegal inactivo",
+             "\n".join([texto, "", "No se harán reintentos hoy.", "", "Detalle:"]
+                       + (_DETALLE_TECNICO or ["  (sin detalle)"])
+                       + ["", f'Correo al destinatario: "{abogado[0]}".']))
+    return abogado, admin
 
 
 # ------------------------------------------------------------------
@@ -846,6 +877,19 @@ def main():
         proximo = None if es_ultimo else ahora() + timedelta(seconds=ESPERA_REINTENTO)
 
         print(f"\nCambios en este intento: {len(res['cambios'])}. Sin revisar: {len(pendientes)}.")
+
+        # --- BuhoLegal caído: avisar a los dos y no reintentar ---
+        if intento == 0 and buholegal_inactivo(res, filas, filas_pend):
+            print("\nBUHOLEGAL ESTÁ INACTIVO: no se pudo leer ningún asunto."
+                  " No se reintentará hoy; se revisa en la corrida de mañana.")
+            correo_ab, correo_adm = correos_inactivo(total)
+            _enviar(config.GMAIL_DESTINATARIO, *correo_ab)
+            if admin:
+                try:
+                    _enviar(admin, *correo_adm, "plain")
+                except Exception as e:
+                    print(f"No se pudo enviar el correo técnico ({_tipo(e)}).")
+            return
 
         # --- Abogado ---
         correo = correo_abogado(res["cambios"], pendientes, abogado_notificado,

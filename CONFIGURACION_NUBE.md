@@ -167,14 +167,15 @@ Desde ese momento corre solo todos los días a las 10:00 am. Puede empezar unos 
 
 ## Qué correos llegan y a quién
 
-Si un asunto no se puede revisar, el script vuelve a intentar **solo ese asunto** cada hora, hasta 4 veces (10:00, 11:00, 12:00, 13:00 y 14:00).
+Si un asunto no se puede revisar, el script vuelve a intentar **solo ese asunto** cada hora, hasta 3 veces (10:00, 11:00, 12:00 y 13:00).
 
 | Qué pasó | Abogado (`GMAIL_DESTINATARIO`) | Tú (`AVISOS_TECNICOS_DESTINATARIO`) |
 |---|---|---|
 | Todo se revisó, sin cambios | "Hoy no hubo nuevos asuntos" | "Todo bien" |
 | Todo se revisó, con cambios | Tabla de cambios | "Todo bien" |
-| Algo falló y nada cambió | Nada mientras se reintenta. Si se resuelve: su correo normal. Si sigue fallando en el 4.º reintento: qué asuntos no se pudieron revisar | Un correo después de cada intento: si ya se resolvió o no, con el detalle |
-| Algo cambió y algo falló | Desde el primer correo: los cambios y la lista de los que fallaron. Después, una actualización cuando un pendiente se resuelve o al llegar al 4.º reintento | Un correo después de cada intento |
+| Algo falló y nada cambió | Nada mientras se reintenta. Si se resuelve: su correo normal. Si sigue fallando en el 3.er reintento: qué asuntos no se pudieron revisar | Un correo después de cada intento: si ya se resolvió o no, con el detalle |
+| Algo cambió y algo falló | Desde el primer correo: los cambios y la lista de los que fallaron. Después, una actualización cuando un pendiente se resuelve o al llegar al 3.er reintento | Un correo después de cada intento |
+| **BuhoLegal caído** (no se pudo leer ningún asunto) | "BuhoLegal está inactivo…". No hay reintentos ese día: se revisa en la corrida del día siguiente | El mismo aviso, con el detalle técnico |
 
 Al abogado nunca le llegan detalles técnicos (motivos de error). Para probar sin esperar horas, crea las variables `REINTENTOS` y `MINUTOS_ENTRE_REINTENTOS` (por ejemplo `1` y `2`) y bórralas después.
 
