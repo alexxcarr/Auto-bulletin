@@ -17,9 +17,9 @@ name: Boletín diario
 on:
   schedule:
     - cron: "7 15 * * *"
-    # PRUEBA TEMPORAL: solo el 18 de diciembre a las 12:17 CDMX (18:17 UTC),
+    # PRUEBA TEMPORAL: solo el 18 de diciembre a las 11:59 CDMX (17:59 UTC),
     # para confirmar que las corridas programadas sí arrancan. Borrar después.
-    - cron: "17 18 18 12 *"
+    - cron: "59 17 18 12 *"
   workflow_dispatch: {}   # botón "Run workflow" para correrlo a mano
 
 # Nunca dos corridas al mismo tiempo (gastarían consultas de BuhoLegal dos veces).
