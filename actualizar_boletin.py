@@ -691,7 +691,7 @@ def correos_inactivo(total):
     fecha = ahora().strftime("%d/%m/%Y")
     texto = (f"BuhoLegal está inactivo: la página no respondió y hoy no se pudo revisar "
              f"ninguno de los {total} asuntos. Se revisarán automáticamente en la próxima "
-             f"revisión diaria (mañana a las 10:00).")
+             f"revisión diaria (mañana a las 9:07).")
     abogado = (f"Asuntos {fecha}: BuhoLegal inactivo", _html(_p(texto)))
     admin = (f"Boletín {fecha}: BuhoLegal inactivo",
              "\n".join([texto, "", "No se harán reintentos hoy.", "", "Detalle:"]
