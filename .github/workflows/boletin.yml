@@ -1,0 +1,72 @@
+# Corre actualizar_boletin.py todos los días a las 10:00 am (hora del centro de México).
+#
+# GitHub usa hora UTC. Ciudad de México es UTC-6 todo el año (sin horario de
+# verano desde 2022), así que 10:00 am CDMX = 16:00 UTC.
+# Si GitHub está muy cargado, la corrida puede empezar unos minutos tarde.
+#
+# Las contraseñas NO están en este archivo: llegan desde Settings > Secrets
+# and variables > Actions del repositorio. Es seguro aunque el repo sea público:
+# los Secrets no se muestran, y los forks y pull requests de otros no los reciben.
+
+name: Boletín diario
+
+on:
+  schedule:
+    - cron: "0 16 * * *"
+  workflow_dispatch: {}   # botón "Run workflow" para correrlo a mano
+
+# Nunca dos corridas al mismo tiempo (gastarían consultas de BuhoLegal dos veces).
+concurrency:
+  group: boletin
+  cancel-in-progress: false
+
+# Permisos mínimos: leer el código y pedir a GitHub un token de identidad
+# temporal, que Google cambia por acceso de corta duración a la hoja.
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    # La revisión tarda minutos, pero si algo falla se reintenta cada hora
+    # hasta 3 veces (~3 h). GitHub permite hasta 6 h por corrida.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      # Sin llaves descargadas: Google confía en este repositorio en específico
+      # (Workload Identity Federation) y entrega credenciales que caducan en 1 hora.
+      - name: Acceso a Google Sheets
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Revisar boletín
+        env:
+          BUHOLEGAL_CUENTAS: ${{ secrets.BUHOLEGAL_CUENTAS }}
+          GMAIL_REMITENTE: ${{ secrets.GMAIL_REMITENTE }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_DESTINATARIO: ${{ secrets.GMAIL_DESTINATARIO }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          AVISOS_TECNICOS_DESTINATARIO: ${{ secrets.AVISOS_TECNICOS_DESTINATARIO }}
+          NOMBRE_HOJA: ${{ vars.NOMBRE_HOJA }}
+          # Opcionales (por defecto 3 reintentos, cada 60 minutos):
+          REINTENTOS: ${{ vars.REINTENTOS }}
+          MINUTOS_ENTRE_REINTENTOS: ${{ vars.MINUTOS_ENTRE_REINTENTOS }}
+        run: python actualizar_boletin.py
+
+      # A propósito NO se guardan archivos de diagnóstico (HTML de BuhoLegal):
+      # en un repositorio público cualquiera podría descargarlos. El servidor
+      # de GitHub se borra completo al terminar la corrida.
