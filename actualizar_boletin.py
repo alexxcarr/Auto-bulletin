@@ -627,7 +627,17 @@ def correo_abogado(cambios, pendientes, ya_notificado, es_ultimo, proximo, total
     return None
 
 
-def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, proximo, aviso_abogado):
+def _nota_cuentas(cuentas):
+    """'Nota: la cuenta 2 no pudo...' o 'Nota: las cuentas 2 y 3 no pudieron...'"""
+    nums = [c.replace("cuenta ", "") for c in cuentas]
+    if len(nums) == 1:
+        return f"Nota: la cuenta {nums[0]} no pudo iniciar sesión; la cubrió otra cuenta."
+    lista = ", ".join(nums[:-1]) + " y " + nums[-1]
+    return f"Nota: las cuentas {lista} no pudieron iniciar sesión; las cubrieron otras cuentas."
+
+
+def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, proximo, aviso_abogado,
+                 cuentas_fallidas=()):
     """Resumen para AVISOS_TECNICOS_DESTINATARIO después de CADA intento."""
     fecha = ahora().strftime("%d/%m/%Y")
     nombre = "Revisión inicial" if intento == 0 else f"Reintento {intento} de {REINTENTOS}"
@@ -637,10 +647,15 @@ def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, prox
         asunto = f"Boletín {fecha}: todo bien"
         lineas += [f"Se revisaron los {total} asuntos sin fallos.",
                    f"Asuntos con cambios: {len(cambios)}."]
+        if cuentas_fallidas:
+            lineas += ["", _nota_cuentas(cuentas_fallidas)
+                       + " Si se repite, revisa su contraseña o si está bloqueada."]
     elif not pendientes:
         asunto = f"Boletín {fecha}: resuelto en el reintento {intento}"
         lineas += [f"Ya se revisaron todos los asuntos pendientes ({resueltos}).",
                    f"Con cambios: {len(cambios)}."]
+        if cuentas_fallidas:
+            lineas += ["", _nota_cuentas(cuentas_fallidas)]
     else:
         asunto = f"Boletín {fecha}: {len(pendientes)} asunto(s) sin revisar ({nombre.lower()})"
         if intento > 0:
@@ -907,7 +922,8 @@ def main():
         if admin:
             try:
                 _enviar(admin, *correo_admin(intento, res["cambios"], pendientes, resueltos,
-                                             total, es_ultimo, proximo, aviso_abogado), "plain")
+                                             total, es_ultimo, proximo, aviso_abogado,
+                                             [f["etiqueta"] for f in res["fallos_login"]]), "plain")
             except Exception as e:
                 print(f"No se pudo enviar el correo técnico ({_tipo(e)}).")
 
