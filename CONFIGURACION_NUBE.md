@@ -1,6 +1,6 @@
 # Correr el boletín en la nube (GitHub Actions + Google Sheets)
 
-Resultado final: todos los días a las 10:00 am (hora del centro de México) GitHub corre el script en sus servidores, actualiza la hoja de Google Sheets y manda el correo. Tu computadora puede estar apagada.
+Resultado final: todos los días a las 9:07 am (hora del centro de México) GitHub corre el script en sus servidores, actualiza la hoja de Google Sheets y manda el correo. Tu computadora puede estar apagada.
 
 ## Qué cuenta hace qué
 
@@ -163,11 +163,11 @@ GitHub solo corre las programaciones que están en la rama principal, y Google (
 4. Revisa tu correo. La primera vez puede llegar a spam: márcalo como "No es spam".
 5. Si todo está bien, cambia el secret `GMAIL_DESTINATARIO` al correo del abogado.
 
-Desde ese momento corre solo todos los días a las 10:00 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te avisa por correo.
+Desde ese momento corre solo todos los días a las 9:07 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te avisa por correo.
 
 ## Qué correos llegan y a quién
 
-Si un asunto no se puede revisar, el script vuelve a intentar **solo ese asunto** cada hora, hasta 3 veces (10:00, 11:00, 12:00 y 13:00).
+Si un asunto no se puede revisar, el script vuelve a intentar **solo ese asunto** cada hora, hasta 3 veces (9:07, 10:07, 11:07 y 12:07).
 
 | Qué pasó | Abogado (`GMAIL_DESTINATARIO`) | Tú (`AVISOS_TECNICOS_DESTINATARIO`) |
 |---|---|---|

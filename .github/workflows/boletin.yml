@@ -1,8 +1,12 @@
-# Corre actualizar_boletin.py todos los días a las 10:00 am (hora del centro de México).
+# Corre actualizar_boletin.py todos los días a las 9:07 am (hora del centro de México).
 #
 # GitHub usa hora UTC. Ciudad de México es UTC-6 todo el año (sin horario de
-# verano desde 2022), así que 10:00 am CDMX = 16:00 UTC.
-# Si GitHub está muy cargado, la corrida puede empezar unos minutos tarde.
+# verano desde 2022), así que 9:07 am CDMX = 15:07 UTC.
+#
+# ¿Por qué 9:07 y no 9:00? A la hora en punto GitHub recibe millones de
+# programaciones y puede retrasarlas o descartarlas sin avisar (la de las 10:00
+# del 18/12/2026 nunca corrió). Un minuto "raro" evita esa congestión.
+# Aun así puede empezar unos minutos tarde si GitHub está saturado.
 #
 # Las contraseñas NO están en este archivo: llegan desde Settings > Secrets
 # and variables > Actions del repositorio. Es seguro aunque el repo sea público:
@@ -12,7 +16,10 @@ name: Boletín diario
 
 on:
   schedule:
-    - cron: "0 16 * * *"
+    - cron: "7 15 * * *"
+    # PRUEBA TEMPORAL: solo el 18 de diciembre a las 12:17 CDMX (18:17 UTC),
+    # para confirmar que las corridas programadas sí arrancan. Borrar después.
+    - cron: "17 18 18 12 *"
   workflow_dispatch: {}   # botón "Run workflow" para correrlo a mano
 
 # Nunca dos corridas al mismo tiempo (gastarían consultas de BuhoLegal dos veces).

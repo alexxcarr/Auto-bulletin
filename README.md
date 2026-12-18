@@ -18,7 +18,7 @@ Every morning, someone had to open each case page one by one to check whether a 
 - Per-run log files and a final report separating site outages, login failures and unreadable cases.
 
 ## Runs in the cloud
-A GitHub Actions workflow (`.github/workflows/boletin.yml`) runs it daily at 10:00 (Mexico City). Credentials live in encrypted GitHub Secrets; Google access uses Workload Identity Federation (no downloaded keys). Step-by-step guide (Spanish): [CONFIGURACION_NUBE.md](CONFIGURACION_NUBE.md).
+A GitHub Actions workflow (`.github/workflows/boletin.yml`) runs it daily at 9:07 (Mexico City). Credentials live in encrypted GitHub Secrets; Google access uses Workload Identity Federation (no downloaded keys). Step-by-step guide (Spanish): [CONFIGURACION_NUBE.md](CONFIGURACION_NUBE.md).
 
 ## Privacy by design
 - No credentials file exists: everything comes from encrypted GitHub Secrets.
