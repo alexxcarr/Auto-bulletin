@@ -8,6 +8,11 @@
 # del 18/12/2026 nunca corrió). Un minuto "raro" evita esa congestión.
 # Aun así puede empezar unos minutos tarde si GitHub está saturado.
 #
+# Respaldos: si GitHub retrasa o descarta la de 9:07, lo vuelve a intentar a
+# las 9:37 y a las 10:37. El trabajo "verificar" revisa si hoy ya hubo una
+# corrida exitosa; si la hubo, estos respaldos terminan sin hacer nada (no
+# gastan consultas de BuhoLegal y apenas unos segundos de GitHub Actions).
+#
 # Las contraseñas NO están en este archivo: llegan desde Settings > Secrets
 # and variables > Actions del repositorio. Es seguro aunque el repo sea público:
 # los Secrets no se muestran, y los forks y pull requests de otros no los reciben.
@@ -16,7 +21,9 @@ name: Boletín diario
 
 on:
   schedule:
-    - cron: "7 15 * * *"
+    - cron: "7 15 * * *"    # 9:07 CDMX (principal)
+    - cron: "37 15 * * *"   # 9:37 CDMX (respaldo)
+    - cron: "37 16 * * *"   # 10:37 CDMX (respaldo)
   workflow_dispatch:      # botón "Run workflow" (a mano) o el respaldo externo
     inputs:
       origen:

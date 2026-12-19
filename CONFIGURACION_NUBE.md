@@ -163,7 +163,7 @@ GitHub solo corre las programaciones que están en la rama principal, y Google (
 4. Revisa tu correo. La primera vez puede llegar a spam: márcalo como "No es spam".
 5. Si todo está bien, cambia el secret `GMAIL_DESTINATARIO` al correo del abogado.
 
-Desde ese momento corre solo todos los días a las 9:07 am. Puede empezar unos minutos tarde si GitHub está saturado. Si una corrida falla, GitHub te avisa por correo.
+Desde ese momento corre solo todos los días a las 9:07 am. Puede empezar unos minutos tarde si GitHub está saturado. Si GitHub no la lanza, el mismo workflow lo vuelve a intentar a las 9:37 y a las 10:37; si ese día ya hubo una corrida exitosa, esos respaldos terminan sin hacer nada. Si lo corres a mano (**Run workflow**), siempre corre y gasta consultas de BuhoLegal: evita hacerlo si ese día ya corrió. Si una corrida falla, GitHub te avisa por correo.
 
 ## Qué correos llegan y a quién
 
