@@ -140,6 +140,8 @@ FILA_FIN = 200           # hasta dónde buscamos
 
 # Deja margen bajo el límite real de 30 consultas gratis por cuenta
 LIMITE_POR_CUENTA = 28
+# Tiempos de espera seguidos con los que una cuenta se da por agotada en el intento.
+SEGUIDOS_PARA_AGOTADA = 2
 
 # True: corre en segundo plano sin abrir ventanas.
 # False: muestra el navegador mientras trabaja (útil para revisar que
@@ -401,34 +403,57 @@ def _registrar_fallo(hoja, fila, error):
     return datos
 
 
-def procesar_filas(page, hoja, filas, cambios, fallos):
+def _es_timeout(error):
+    return "timeout" in type(error).__name__.lower()
+
+
+def procesar_filas(page, hoja, filas, cambios, fallos, al_consultar=None):
     """Revisa una lista de filas con una página YA logueada. Registra los
     cambios en 'cambios' y los asuntos que no se pudieron leer en 'fallos'.
-    El login y el manejo del navegador los hace main()."""
-    for fila in filas:
+    El login y el manejo del navegador los hace una_pasada().
+
+    Si la cuenta falla por tiempo de espera SEGUIDOS_PARA_AGOTADA veces
+    seguidas, casi siempre es porque ya gastó sus consultas del día (BuhoLegal
+    deja de mostrar el acuerdo). Entonces deja de usarse y regresa
+    (fallidas, restantes) para que otra cuenta las revise. Si terminó
+    normal, regresa None."""
+    seguidas = []   # [(fila, error)] tiempos de espera seguidos, aún sin registrar
+
+    def _registrar_seguidas():
+        for f, err in seguidas:
+            fallos.append(_registrar_fallo(hoja, f, err))
+        seguidas.clear()
+
+    for i, fila in enumerate(filas):
         url = hoja.valor(fila, COL_LINK)
         palabra_clave = hoja.valor(fila, COL_FILTRO)
+        if al_consultar:
+            al_consultar()
 
-        if palabra_clave and str(palabra_clave).strip():
-            # Asunto con link compartido (varias "tocas" en la misma página).
-            try:
-                fecha_texto, acuerdo_nuevo = extraer_datos_asunto_filtrado(page, url, str(palabra_clave).strip())
-                fecha_nueva = texto_a_fecha(fecha_texto)
-            except Exception as e:
-                avisar(f"  Fila {fila}: no se pudo leer con filtro '{palabra_clave}' ({e})",
-                       f"  Fila {fila}: no se pudo leer ({_tipo(e)})")
-                fallos.append(_registrar_fallo(hoja, fila, e))
-                continue
-        else:
-            try:
+        try:
+            if palabra_clave and str(palabra_clave).strip():
+                # Asunto con link compartido (varias "tocas" en la misma página).
+                fecha_texto, acuerdo_nuevo = extraer_datos_asunto_filtrado(
+                    page, url, str(palabra_clave).strip())
+            else:
                 fecha_texto, acuerdo_nuevo = extraer_datos_asunto(page, url)
-                fecha_nueva = texto_a_fecha(fecha_texto)
-            except Exception as e:
-                avisar(f"  Fila {fila}: no se pudo leer la página ({e})",
-                       f"  Fila {fila}: no se pudo leer ({_tipo(e)})")
+            fecha_nueva = texto_a_fecha(fecha_texto)
+        except Exception as e:
+            if palabra_clave and str(palabra_clave).strip():
+                completo = f"  Fila {fila}: no se pudo leer con filtro '{palabra_clave}' ({e})"
+            else:
+                completo = f"  Fila {fila}: no se pudo leer la página ({e})"
+            avisar(completo, f"  Fila {fila}: no se pudo leer ({_tipo(e)})")
+            if _es_timeout(e):
+                seguidas.append((fila, e))
+                if len(seguidas) >= SEGUIDOS_PARA_AGOTADA:
+                    return list(seguidas), list(filas[i + 1:])
+            else:
+                _registrar_seguidas()
                 fallos.append(_registrar_fallo(hoja, fila, e))
-                continue
+            continue
 
+        _registrar_seguidas()   # la cuenta sí respondió: los timeouts previos eran del asunto
         fecha_actual = hoja.fecha(fila, COL_FECHA)
         acuerdo_actual = hoja.valor(fila, COL_ACUERDO)
 
@@ -454,6 +479,9 @@ def procesar_filas(page, hoja, filas, cambios, fallos):
             print(f"  Fila {fila}: sin cambios.")
 
         time.sleep(1.5)  # pausa breve para no saturar el sitio
+
+    _registrar_seguidas()
+    return None
 
 
 class _Tee:
@@ -636,8 +664,19 @@ def _nota_cuentas(cuentas):
     return f"Nota: las cuentas {lista} no pudieron iniciar sesión; las cubrieron otras cuentas."
 
 
+def _nota_agotadas(cuentas):
+    """'Nota: la cuenta 1 dejó de responder…' o 'Nota: las cuentas 1 y 2…'"""
+    nums = [c.replace("cuenta ", "") for c in dict.fromkeys(cuentas)]
+    if len(nums) == 1:
+        sujeto, verbo = f"la cuenta {nums[0]}", "dejó"
+    else:
+        sujeto, verbo = f"las cuentas {', '.join(nums[:-1])} y {nums[-1]}", "dejaron"
+    return (f"Nota: {sujeto} {verbo} de responder a media revisión (probablemente sin "
+            f"consultas disponibles hoy); sus asuntos pasaron a otra cuenta.")
+
+
 def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, proximo, aviso_abogado,
-                 cuentas_fallidas=()):
+                 cuentas_fallidas=(), cuentas_agotadas=()):
     """Resumen para AVISOS_TECNICOS_DESTINATARIO después de CADA intento."""
     fecha = ahora().strftime("%d/%m/%Y")
     nombre = "Revisión inicial" if intento == 0 else f"Reintento {intento} de {REINTENTOS}"
@@ -666,6 +705,9 @@ def correo_admin(intento, cambios, pendientes, resueltos, total, es_ultimo, prox
         lineas.append("")
         lineas.append("Ya no habrá más reintentos hoy." if es_ultimo
                       else f"Próximo reintento: {proximo:%H:%M}.")
+
+    if cuentas_agotadas:
+        lineas += ["", _nota_agotadas(cuentas_agotadas)]
 
     lineas += ["", f"Correo al destinatario: {aviso_abogado}."]
     return asunto, "\n".join(lineas)
@@ -719,66 +761,116 @@ def _mapa_claves(hoja):
     return mapa
 
 
-def una_pasada(hoja, filas, cuentas, uso):
+def _entrar(browser, n, cuenta, res):
+    """Inicia sesión con una cuenta. Regresa la cuenta activa, o None si no
+    pudo entrar (y lo registra en res["fallos_login"])."""
+    email, etiqueta = cuenta["email"], f"cuenta {n}"
+    context = browser.new_context(viewport={"width": 1366, "height": 768})
+    page = context.new_page()
+    try:
+        iniciar_sesion(page, email, cuenta["password"])
+    except Exception as e:
+        avisar(f"No se pudo iniciar sesión con {email}. Detalle del error:\n{e}",
+               f"No se pudo iniciar sesión con la {etiqueta} ({_tipo(e)}).")
+        diag = _guardar_diagnostico(page, etiqueta, carpeta="diagnostico_login", prefijo="login")
+        if diag and not REGISTRO_PUBLICO:
+            print(f"      (HTML del login guardado en {diag})")
+        try:
+            context.close()
+        except Exception:
+            pass
+        texto = str(e).lower()
+        res["fallos_login"].append({
+            "email": email, "etiqueta": etiqueta, "tipo": _tipo(e),
+            "motivo": str(e).splitlines()[0],
+            "sitio_no_respondio": ("goto" in texto) or ("navigating to" in texto),
+        })
+        return None
+    return {"email": email, "etiqueta": etiqueta, "context": context, "page": page,
+            "agotada": False, "fallidas": []}
+
+
+def una_pasada(hoja, filas, cuentas, uso, agotadas_hoy=None):
     """Revisa 'filas'. 'uso' lleva cuántas consultas lleva cada cuenta HOY
-    (entre todos los intentos), para no pasar de LIMITE_POR_CUENTA."""
-    res = {"cambios": [], "fallos": [], "fallos_login": [], "sin_cupo": [], "activas": 0}
+    (entre todos los intentos), para no pasar de LIMITE_POR_CUENTA.
+    'agotadas_hoy' son las cuentas que ya se agotaron en intentos anteriores:
+    se dejan al final de la fila, para usarlas solo si no hay otra."""
+    agotadas_hoy = agotadas_hoy if agotadas_hoy is not None else set()
+    res = {"cambios": [], "fallos": [], "fallos_login": [], "sin_cupo": [], "activas": 0,
+           "agotadas": []}
     if not filas:
         return res
 
+    def cupo(a):
+        return max(0, LIMITE_POR_CUENTA - uso[a["email"]])
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=MODO_SILENCIOSO)
-
-        # --- Iniciar sesión, empezando por las cuentas con más cupo, y solo
-        #     con las necesarias para cubrir las filas de esta pasada ---
+        por_entrar = sorted(enumerate(cuentas, start=1),
+                            key=lambda x: (x[1]["email"] in agotadas_hoy, uso[x[1]["email"]]))
         activas = []
-        orden = sorted(enumerate(cuentas, start=1), key=lambda x: uso[x[1]["email"]])
-        for n, cuenta in orden:
-            cupo = sum(LIMITE_POR_CUENTA - uso[a["email"]] for a in activas)
-            if cupo >= len(filas):
-                break
-            if uso[cuenta["email"]] >= LIMITE_POR_CUENTA:
-                continue
-            email, etiqueta = cuenta["email"], f"cuenta {n}"
-            context = browser.new_context(viewport={"width": 1366, "height": 768})
-            page = context.new_page()
-            try:
-                iniciar_sesion(page, email, cuenta["password"])
-            except Exception as e:
-                avisar(f"No se pudo iniciar sesión con {email}. Detalle del error:\n{e}",
-                       f"No se pudo iniciar sesión con la {etiqueta} ({_tipo(e)}).")
-                diag = _guardar_diagnostico(page, etiqueta, carpeta="diagnostico_login", prefijo="login")
-                if diag and not REGISTRO_PUBLICO:
-                    print(f"      (HTML del login guardado en {diag})")
-                try:
-                    context.close()
-                except Exception:
-                    pass
-                texto = str(e).lower()
-                res["fallos_login"].append({
-                    "email": email, "etiqueta": etiqueta, "tipo": _tipo(e),
-                    "motivo": str(e).splitlines()[0],
-                    "sitio_no_respondio": ("goto" in texto) or ("navigating to" in texto),
-                })
-                continue
-            activas.append({"email": email, "etiqueta": etiqueta,
-                            "context": context, "page": page, "filas": []})
+        movidas = set()    # filas que ya pasaron de una cuenta agotada a otra
+        cola = list(filas)
+
+        while cola:
+            # --- Iniciar sesión solo con las cuentas necesarias para la cola ---
+            utiles = [a for a in activas if not a["agotada"]]
+            while por_entrar and sum(cupo(a) for a in utiles) < len(cola):
+                n, cuenta = por_entrar.pop(0)
+                if uso[cuenta["email"]] >= LIMITE_POR_CUENTA:
+                    continue
+                a = _entrar(browser, n, cuenta, res)
+                if a:
+                    activas.append(a)
+                    utiles.append(a)
+
+            # --- Repartir parejo sin pasar el límite de cada cuenta ---
+            reparto = {a["etiqueta"]: [] for a in utiles}
+            for fila in cola:
+                libres = [a for a in utiles if len(reparto[a["etiqueta"]]) < cupo(a)]
+                if not libres:
+                    res["sin_cupo"].append(fila)
+                    continue
+                reparto[min(libres, key=lambda a: len(reparto[a["etiqueta"]]))["etiqueta"]].append(fila)
+            cola = []
+
+            # --- Revisar ---
+            for a in utiles:
+                mias = sorted(reparto[a["etiqueta"]])
+                if not mias:
+                    continue
+                print(f"\nRevisando {len(mias)} asuntos con la {a['etiqueta']}...")
+
+                def contar(email=a["email"]):
+                    uso[email] += 1
+
+                agotada = procesar_filas(a["page"], hoja, mias, res["cambios"], res["fallos"], contar)
+                if not agotada:
+                    continue
+                fallidas, restantes = agotada
+                a["agotada"] = True
+                a["fallidas"] = [f for f, _ in fallidas]
+                agotadas_hoy.add(a["email"])
+                for f, err in fallidas:
+                    if f in movidas:     # ya había fallado en otra cuenta: se queda como fallo
+                        res["fallos"].append(_registrar_fallo(hoja, f, err))
+                    else:
+                        movidas.add(f)
+                        cola.append(f)
+                cola.extend(restantes)
+                avisar(f"  La {a['etiqueta']} dejó de responder ({SEGUIDOS_PARA_AGOTADA} tiempos de "
+                       f"espera seguidos); puede que haya agotado sus consultas del día. "
+                       f"{len(fallidas) + len(restantes)} asunto(s) pasan a otra cuenta.")
+            cola.sort()
+
+        # Solo se reporta como agotada la cuenta cuyos asuntos fallidos SÍ los
+        # pudo leer otra cuenta: eso confirma que el problema era la cuenta y
+        # no esos asuntos (o el sitio entero).
+        no_leidas = {f["fila"] for f in res["fallos"]} | set(res["sin_cupo"])
+        res["agotadas"] = [a["etiqueta"] for a in activas
+                           if a["agotada"] and any(f not in no_leidas for f in a["fallidas"])]
         res["activas"] = len(activas)
-
-        # --- Repartir parejo sin pasar el límite de cada cuenta ---
-        for fila in filas:
-            libres = [a for a in activas if uso[a["email"]] + len(a["filas"]) < LIMITE_POR_CUENTA]
-            if not libres:
-                res["sin_cupo"].append(fila)
-                continue
-            min(libres, key=lambda a: len(a["filas"]))["filas"].append(fila)
-
-        # --- Revisar ---
         for a in activas:
-            if a["filas"]:
-                print(f"\nRevisando {len(a['filas'])} asuntos con la {a['etiqueta']}...")
-                uso[a["email"]] += len(a["filas"])
-                procesar_filas(a["page"], hoja, sorted(a["filas"]), res["cambios"], res["fallos"])
             try:
                 a["context"].close()
             except Exception:
@@ -837,6 +929,7 @@ def main():
 
     admin = config.AVISOS_TECNICOS_DESTINATARIO
     uso = {c["email"]: 0 for c in cuentas}   # consultas usadas hoy por cuenta
+    agotadas_hoy = set()                     # cuentas que dejaron de responder hoy
     abogado_notificado = False
     claves_pendientes = None                 # None = primera pasada (revisar todo)
     total = 0
@@ -872,7 +965,7 @@ def main():
             if borrados:
                 print(f"{borrados} asunto(s) pendiente(s) ya no están en la hoja; se omiten.")
 
-        res = una_pasada(hoja, filas, cuentas, uso)
+        res = una_pasada(hoja, filas, cuentas, uso, agotadas_hoy)
 
         saltadas = hoja.guardar() or []
         if saltadas:
@@ -923,7 +1016,8 @@ def main():
             try:
                 _enviar(admin, *correo_admin(intento, res["cambios"], pendientes, resueltos,
                                              total, es_ultimo, proximo, aviso_abogado,
-                                             [f["etiqueta"] for f in res["fallos_login"]]), "plain")
+                                             [f["etiqueta"] for f in res["fallos_login"]],
+                                             res["agotadas"]), "plain")
             except Exception as e:
                 print(f"No se pudo enviar el correo técnico ({_tipo(e)}).")
 
