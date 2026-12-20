@@ -10,7 +10,7 @@ Every morning, someone had to open each case page one by one to check whether a 
 2. Logs in with a headless browser (`Playwright`) and visits each case page.
 3. Extracts the latest publication date and ruling text, and compares them with the spreadsheet.
 4. Updates and highlights only the rows that changed.
-5. Sends an HTML email summary of the changes (`smtplib`); optional WhatsApp alert.
+5. Sends an HTML email summary of the changes (`smtplib`).
 
 ## Robustness features
 - Distributes cases across sessions and redistributes them automatically if a login fails.
