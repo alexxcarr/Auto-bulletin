@@ -45,7 +45,6 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 
-import requests
 from playwright.sync_api import sync_playwright, expect
 import smtplib
 from email.mime.text import MIMEText
@@ -108,10 +107,6 @@ def _cargar_config():
         GOOGLE_SHEET_ID=e.get("GOOGLE_SHEET_ID"),
         RUTA_EXCEL=e.get("RUTA_EXCEL"),
         NOMBRE_HOJA=e.get("NOMBRE_HOJA") or "Hoja1",
-        WHATSAPP_TOKEN=e.get("WHATSAPP_TOKEN", ""),
-        WHATSAPP_PHONE_NUMBER_ID=e.get("WHATSAPP_PHONE_NUMBER_ID", ""),
-        WHATSAPP_DESTINATARIO=e.get("WHATSAPP_DESTINATARIO", ""),
-        WHATSAPP_PLANTILLA=e.get("WHATSAPP_PLANTILLA", ""),
     )
 
 
@@ -345,43 +340,6 @@ def encontrar_filas_con_datos(hoja):
         if link and str(link).strip().lower().startswith("http"):
             filas.append(fila)
     return filas
-
-
-def enviar_whatsapp_cambios(cambios):
-    """Envía un resumen por WhatsApp usando la API oficial de Meta (Cloud API).
-    Requiere que en config.py estén configurados WHATSAPP_TOKEN,
-    WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_DESTINATARIO y WHATSAPP_PLANTILLA."""
-    resumen = " • ".join(
-        f"{c['numero_exp']} ({c['juzgado']}): {c['fecha']}" for c in cambios
-    )
-    if len(resumen) > 900:  # margen bajo el límite de Meta para parámetros de plantilla
-        resumen = resumen[:900] + "..."
-
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": config.WHATSAPP_DESTINATARIO,
-        "type": "template",
-        "template": {
-            "name": config.WHATSAPP_PLANTILLA,
-            "language": {"code": "es_MX"},
-            "components": [{
-                "type": "body",
-                "parameters": [
-                    {"type": "text", "text": str(len(cambios))},
-                    {"type": "text", "text": resumen},
-                ],
-            }],
-        },
-    }
-
-    url = f"https://graph.facebook.com/v21.0/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
-    headers = {"Authorization": f"Bearer {config.WHATSAPP_TOKEN}"}
-    respuesta = requests.post(url, headers=headers, json=payload, timeout=15)
-
-    if respuesta.status_code == 200:
-        print("Mensaje de WhatsApp enviado.")
-    else:
-        print(f"No se pudo enviar el WhatsApp ({respuesta.status_code}): {respuesta.text}")
 
 
 def _datos_asunto(hoja, fila):
